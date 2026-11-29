@@ -57,6 +57,8 @@ export const enUsMessages: Record<MessageKey, string> = {
   "app.actions.startDashboard": "Start Dashboard",
   "app.actions.configureCopilotPath": "Configure Copilot Path",
   "app.actions.refresh": "Refresh",
+  "app.sessions.refreshFailed": "Couldn't read the session list. Refresh to try again.",
+  "app.sessions.providersNotUpdated": "Sources that couldn't refresh:",
   "app.initialized.title": "Currently Initialized",
   "app.initialized.item1": "Tauri 2 + React + TypeScript project scaffold",
   "app.initialized.item2": "Light theme token structure",

@@ -339,7 +339,7 @@ pub async fn get_sessions(
     scan_cache: State<'_, Arc<ScanCache>>,
     app_handle: tauri::AppHandle,
     _db: State<'_, DbState>,
-) -> Result<Vec<SessionInfo>, String> {
+) -> Result<SessionsScanResult, String> {
     // 將整個掃描（磁碟 I/O + git 子程序）移至背景執行緒，避免阻塞 Tauri 主執行緒導致 UI 白屏無回應。
     // ScanCache 以 Arc 共享，可安全移入 spawn_blocking 閉包；DB 則於背景執行緒另開連線，
     // 與 trigger_stats_backfill 採相同模式。
@@ -362,7 +362,9 @@ pub async fn get_sessions(
     .await
     .map_err(|error| format!("failed to join sessions scan task: {error}"))??;
 
-    let sessions_for_indexing = sessions.clone();
+    let sessions_for_indexing = sessions.sessions.iter()
+        .filter(|session| !sessions.failed_providers.contains(&session.provider.as_str()))
+        .cloned().collect::<Vec<_>>();
     let app_handle = app_handle.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let connection = match open_db_connection() {

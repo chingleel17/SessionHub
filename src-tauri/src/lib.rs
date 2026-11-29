@@ -766,8 +766,7 @@ mod tests {
         read_openspec_file_internal, scan_openspec_internal, write_openspec_file_internal,
     };
     use crate::provider::bridge::{
-        build_opencode_watch_snapshot, derive_activity_status, provider_refresh_event_name,
-        resolve_copilot_integration_path, should_emit_opencode_refresh,
+        derive_activity_status, provider_refresh_event_name, resolve_copilot_integration_path,
         should_emit_provider_refresh_at,
     };
     use crate::provider::codex::{
@@ -897,55 +896,6 @@ mod tests {
             now + Duration::from_millis(PROVIDER_REFRESH_DEDUP_MS + 1)
         )
         .expect("refresh after window should emit"));
-    }
-
-    #[test]
-    fn opencode_refresh_snapshot_skips_unchanged_state_and_emits_after_change() {
-        let _guard = test_lock().lock().expect("failed to lock test mutex");
-        let oc_dir = unique_test_dir("oc-refresh-snapshot");
-        fs::create_dir_all(&oc_dir).expect("create opencode dir");
-
-        let snapshot_state = Arc::new(Mutex::new(build_opencode_watch_snapshot(&oc_dir)));
-        assert!(!should_emit_opencode_refresh(&oc_dir, &snapshot_state)
-            .expect("unchanged snapshot should not emit"));
-
-        create_opencode_json_sessions(&oc_dir, &[("oc-refresh", "Refresh", 1000, 2000, None)]);
-
-        assert!(should_emit_opencode_refresh(&oc_dir, &snapshot_state)
-            .expect("db change should emit once"));
-        assert!(!should_emit_opencode_refresh(&oc_dir, &snapshot_state)
-            .expect("unchanged snapshot after refresh should not emit"));
-
-        fs::remove_dir_all(&oc_dir).expect("cleanup opencode dir");
-    }
-
-    #[test]
-    fn opencode_refresh_snapshot_emits_after_db_and_wal_change() {
-        let _guard = test_lock().lock().expect("failed to lock test mutex");
-        let oc_dir = unique_test_dir("oc-refresh-db-snapshot");
-        fs::create_dir_all(&oc_dir).expect("create opencode dir");
-
-        let snapshot_state = Arc::new(Mutex::new(build_opencode_watch_snapshot(&oc_dir)));
-        assert!(!should_emit_opencode_refresh(&oc_dir, &snapshot_state)
-            .expect("unchanged snapshot should not emit"));
-
-        create_opencode_db_sessions(
-            &oc_dir,
-            "project-db-snap",
-            "D:\\repo\\snapshot",
-            &[("ses_db_snap", "Snapshot", 1000, 2000, None)],
-        );
-        assert!(should_emit_opencode_refresh(&oc_dir, &snapshot_state)
-            .expect("db creation should emit"));
-
-        fs::write(oc_dir.join("opencode.db-wal"), "wal-change").expect("write wal file");
-        assert!(
-            should_emit_opencode_refresh(&oc_dir, &snapshot_state).expect("wal change should emit")
-        );
-        assert!(!should_emit_opencode_refresh(&oc_dir, &snapshot_state)
-            .expect("unchanged snapshot after wal should not emit"));
-
-        fs::remove_dir_all(&oc_dir).expect("cleanup opencode dir");
     }
 
     #[test]
@@ -2088,7 +2038,7 @@ mod tests {
                 &scan_cache,
                 &conn,
             )
-            .expect("scan copilot only");
+            .expect("scan copilot only").sessions;
             assert_eq!(copilot_only.len(), 1);
             assert_eq!(copilot_only[0].provider, COPILOT_PROVIDER);
 
@@ -2104,7 +2054,7 @@ mod tests {
                 &scan_cache,
                 &conn,
             )
-            .expect("scan opencode only");
+            .expect("scan opencode only").sessions;
             assert_eq!(opencode_only.len(), 1);
             assert_eq!(opencode_only[0].provider, OPENCODE_PROVIDER);
 
@@ -2123,7 +2073,7 @@ mod tests {
                 &scan_cache,
                 &conn,
             )
-            .expect("scan all providers");
+            .expect("scan all providers").sessions;
             assert_eq!(all_providers.len(), 2);
             assert!(all_providers
                 .iter()
@@ -3012,6 +2962,110 @@ mod tests {
     }
 
     #[test]
+    fn opencode_watcher_syncs_title_at_same_cursor_after_wal_recreation() {
+        let root = unique_test_dir("opencode-wal-rename");
+        fs::create_dir_all(&root).expect("create source");
+        create_opencode_db_sessions(&root, "project", "D:\\repo", &[("ses_test", "A", 1000, 5000, None)]);
+        let db = root.join("opencode.db");
+        let wal = root.join("opencode.db-wal");
+        assert!(!wal.exists());
+        let connection = rusqlite::Connection::open_in_memory().expect("open metadata");
+        init_db(&connection).expect("initialize metadata");
+        let cache = ScanCache::default();
+        let scan = |force| get_sessions_internal(None, Some(root.to_string_lossy().into_owned()), None, None, None,
+            None, Some(vec![OPENCODE_PROVIDER.to_string()]), Some(force), &cache, &connection)
+            .expect("scan source").sessions;
+        assert_eq!(scan(false)[0].summary.as_deref(), Some("A"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let watcher = crate::watcher::create_opencode_source_watcher(&root, move || { let _ = tx.send(()); }).expect("watch source");
+        let await_title = |expected| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+            let mut observed = None;
+            loop {
+                rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                    .unwrap_or_else(|error| panic!("expected {expected}, last scanned title was {observed:?}: {error}"));
+                let sessions = scan(false);
+                assert_eq!(sessions.len(), 1);
+                assert_eq!(sessions[0].id, "ses_test");
+                if sessions[0].summary.as_deref() == Some(expected) { break; }
+                observed = sessions[0].summary.clone();
+            }
+        };
+        {
+            let writer = rusqlite::Connection::open(&db).expect("open source");
+            writer.execute_batch("PRAGMA journal_mode=WAL; UPDATE session SET title='B';").expect("write B");
+            assert!(wal.exists());
+            let _: (String, i64) = writer.query_row("SELECT title, time_updated FROM session", [], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map(|row| { assert_eq!(row, ("B".to_string(), 5000)); row }).expect("read current title and cursor");
+            await_title("B");
+        }
+        assert!(!wal.exists());
+        {
+            let writer = rusqlite::Connection::open(&db).expect("reopen source");
+            writer.execute_batch("UPDATE session SET title='B2'; UPDATE session SET title='C';").expect("rename twice");
+            assert!(wal.exists());
+            await_title("C");
+        }
+        assert_eq!(scan(true)[0].summary.as_deref(), Some("C"));
+        drop(watcher);
+        fs::remove_dir_all(&root).expect("cleanup source");
+    }
+
+    #[test]
+    fn failed_source_keeps_snapshot_and_cursor_while_other_source_updates() {
+        let root = unique_test_dir("session-refresh");
+        let copilot = root.join("copilot");
+        let session = copilot.join("session-state/cp-new");
+        let opencode = root.join("opencode");
+        fs::create_dir_all(&session).expect("create Copilot source");
+        fs::create_dir_all(&opencode).expect("create OpenCode source");
+        create_opencode_db_sessions(
+            &opencode,
+            "project",
+            "D:\\repo",
+            &[("ses_old", "Old title", 1000, 5000, None)],
+        );
+        let db = opencode.join("opencode.db");
+        let backup = opencode.join("backup.db");
+        let connection = rusqlite::Connection::open_in_memory().expect("open metadata");
+        init_db(&connection).expect("initialize metadata");
+        let cache = ScanCache::default();
+        let scan = || {
+            get_sessions_internal(
+                Some(copilot.to_string_lossy().into_owned()),
+                Some(opencode.to_string_lossy().into_owned()),
+                None, None, None, None,
+                Some(vec![COPILOT_PROVIDER.to_string(), OPENCODE_PROVIDER.to_string()]),
+                Some(true),
+                &cache,
+                &connection,
+            ).expect("scan sources")
+        };
+        assert_eq!(scan().sessions.len(), 1);
+        let cursor = load_scan_state_from_db(&connection, OPENCODE_PROVIDER).expect("initial cursor");
+        assert_eq!(cursor.1, 5000);
+        fs::rename(&db, &backup).expect("move database");
+        fs::write(&db, b"invalid sqlite database").expect("simulate unreadable database");
+        fs::write(session.join("workspace.yaml"), "id: cp-new\nsummary: New Copilot session\n")
+            .expect("add Copilot session");
+        let partial = scan();
+        assert!(partial.has_snapshot);
+        assert_eq!(partial.failed_providers, [OPENCODE_PROVIDER]);
+        assert!(partial.sessions.iter().any(|item| item.id == "cp-new"));
+        assert!(partial.sessions.iter().any(|item| item.id == "ses_old"));
+        assert_eq!(load_scan_state_from_db(&connection, OPENCODE_PROVIDER).expect("retained cursor"), cursor);
+        assert_eq!(load_sessions_cache_from_db(&connection, Some(OPENCODE_PROVIDER)).expect("retained snapshot")[0].id, "ses_old");
+        fs::remove_file(&db).expect("remove invalid database");
+        fs::rename(&backup, &db).expect("restore database");
+        rusqlite::Connection::open(&db).expect("open source").execute("DELETE FROM session", []).expect("empty source");
+        let recovered = scan();
+        assert!(recovered.failed_providers.is_empty());
+        assert!(!recovered.sessions.iter().any(|item| item.provider == OPENCODE_PROVIDER));
+        assert!(load_sessions_cache_from_db(&connection, Some(OPENCODE_PROVIDER)).expect("empty snapshot").is_empty());
+        fs::remove_dir_all(&root).expect("cleanup sources");
+    }
+
+    #[test]
     fn completed_scan_persists_presented_project_paths_and_replaces_old_root() {
         let _guard = test_lock().lock().expect("lock");
         let first_root = unique_test_dir("oc-cache-first");
@@ -3049,7 +3103,7 @@ mod tests {
                     &cache,
                     &connection,
                 )
-                .expect("scan sessions")
+                .expect("scan sessions").sessions
             };
 
             let first = scan(&first_root);

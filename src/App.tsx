@@ -37,6 +37,7 @@ import type {
   SaveProjectAgentsPrefsResult,
   SessionActivityStatus,
   SessionInfo,
+  SessionsScanResult,
   SessionStats,
   SessionSearchTarget,
   SessionTodo,
@@ -63,6 +64,7 @@ import {
   resolveAnalyticsTimeZone,
 } from "./utils/analyticsTimeZone";
 import { useSessionRealtimeEvents } from "./hooks/useSessionRealtimeEvents";
+import { createSessionRefresh } from "./lib/sessionRefresh";
 import { useAppSettingsForm, type ProviderIntegrationAction } from "./hooks/useAppSettingsForm";
 
 import { AgentsConfigView, type AgentsScopeDataBundle } from "./components/AgentsConfigView";
@@ -333,6 +335,7 @@ function App() {
   // 下一次 sessions 掃描是否強制全掃。用 ref 而非 state，避免它進入 queryKey 造成 fetch 過程中
   // queryKey 變動而連續觸發兩次掃描（async 化後會讓 isFetching 永遠為 true，狀態列卡在「掃描中」）。
   const forceFullRef = useRef(false);
+  const [sessionRefresh] = useState(createSessionRefresh);
   const [pendingProviderAction, setPendingProviderAction] = useState<string | null>(null);
   const launchInProgressRef = useRef(false);
   const [launchingTarget, setLaunchingTarget] = useState<string | null>(null);
@@ -389,8 +392,7 @@ function App() {
     },
   });
 
-  const sessionsQuery = useQuery({
-    queryKey: [
+  const sessionsKey = [
       "sessions",
       settingsQuery.data?.copilotRoot ?? "",
       settingsQuery.data?.opencodeRoot ?? "",
@@ -399,14 +401,14 @@ function App() {
       settingsQuery.data?.antigravityRoot ?? "",
       settingsQuery.data?.showArchived ?? false,
       settingsQuery.data?.enabledProviders ?? [],
-    ],
+  ] as const;
+  const sessionsScanQuery = useQuery({
+    queryKey: sessionsKey,
     enabled: Boolean(settingsQuery.data),
-    placeholderData: sessionsCachedQuery.data,
-    queryFn: () => {
-      // 讀取並立即清除全掃旗標：本次 fetch 用完即重置，不影響 queryKey。
-      const forceFull = forceFullRef.current;
+    queryFn: ({ signal }) => sessionRefresh.scan(signal, (manual) => {
+      const forceFull = forceFullRef.current || manual;
       forceFullRef.current = false;
-      return invoke<SessionInfo[]>("get_sessions", {
+      return invoke<SessionsScanResult>("get_sessions", {
         rootDir: settingsQuery.data?.copilotRoot,
         opencodeRoot: settingsQuery.data?.opencodeRoot,
         codexRoot: settingsQuery.data?.codexRoot,
@@ -416,8 +418,28 @@ function App() {
         enabledProviders: settingsQuery.data?.enabledProviders,
         forceFull,
       });
-    },
+    }),
   });
+  const sessionsQuery = {
+    ...sessionsScanQuery,
+    data: sessionsScanQuery.data?.sessions ?? sessionsCachedQuery.data,
+    isLoading: sessionsScanQuery.isLoading && !sessionsCachedQuery.data,
+  };
+  const failedProviders = sessionsScanQuery.data?.failedProviders ?? [];
+  const sessionListUnavailable = failedProviders.length > 0 && !sessionsScanQuery.data?.hasSnapshot;
+  const sessionRefreshNotice = sessionListUnavailable || sessionsQuery.isError
+    ? t("app.sessions.refreshFailed")
+    : failedProviders.length > 0
+      ? `${t("app.sessions.providersNotUpdated")} ${failedProviders.join(", ")}`
+      : undefined;
+
+  function refreshSessions() {
+    if (!settingsQuery.data) return;
+    void sessionRefresh.refresh(async () => {
+      await queryClient.cancelQueries({ queryKey: sessionsKey, exact: true });
+      return sessionsScanQuery.refetch({ cancelRefetch: false });
+    });
+  }
 
   const providerQuotaQuery = useQuery({
     queryKey: ["provider_quota"],
@@ -2426,7 +2448,8 @@ function App() {
          onOpenProjectFolder={handleOpenPathExternal}
          onCopyProjectPath={handleCopyProjectPath}
          onCollapseToggle={() => setIsSidebarCollapsed((v) => !v)}
-         onRefresh={() => sessionsQuery.refetch()}
+          onRefresh={refreshSessions}
+          sessionRefreshNotice={sessionRefreshNotice}
          onConfigurePath={() => setActiveView("settings")}
          onRequestProjectPicker={() => setShowProjectPicker(true)}
        />
@@ -2470,7 +2493,7 @@ function App() {
             <DashboardView
               sessionsIsLoading={sessionsQuery.isLoading}
               sessionsIsFetching={sessionsQuery.isFetching}
-              sessionsIsError={sessionsQuery.isError}
+              sessionsIsError={sessionsQuery.isError || sessionListUnavailable}
               sessionsError={sessionsQuery.error}
               groupedProjects={filteredDashboardProjects}
               recentSessions={filteredRecentSessions}
