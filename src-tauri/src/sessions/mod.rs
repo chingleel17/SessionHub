@@ -108,14 +108,14 @@ pub(crate) fn get_sessions_internal(
     force_full: Option<bool>,
     scan_cache: &ScanCache,
     connection: &Connection,
-) -> Result<Vec<SessionInfo>, String> {
+) -> Result<SessionsScanResult, String> {
     // 獲取全局掃描鎖，防止多個掃描同時進行
     let _scan_lock = scan_cache
         .scan_lock
         .lock()
         .map_err(|_| "failed to lock scan".to_string())?;
 
-    let resolved_copilot = resolve_copilot_root(root_dir.as_deref())?;
+    let resolved_copilot = resolve_copilot_root(root_dir.as_deref());
     let resolved_opencode = resolve_opencode_root(opencode_root.as_deref()).ok();
     let resolved_codex = resolve_codex_root(codex_root.as_deref()).ok();
     let resolved_claude = resolve_claude_root(claude_root.as_deref()).ok();
@@ -125,6 +125,7 @@ pub(crate) fn get_sessions_internal(
     let force = force_full.unwrap_or(false);
 
     let mut all_sessions: Vec<SessionInfo> = Vec::new();
+    let mut failed = Vec::new();
 
     // ── Copilot provider ──────────────────────────────────────────────────────
     if providers.iter().any(|p| p == "copilot") {
@@ -154,6 +155,8 @@ pub(crate) fn get_sessions_internal(
                 .map(|cache| cache.sessions.is_empty())
                 .unwrap_or(true);
 
+        let result = (|| -> Result<(), String> {
+        let resolved_copilot = resolved_copilot?;
         if should_full_scan(&copilot_guard, copilot_force_full) {
             let mut sessions =
                 scan_session_dir(&resolved_copilot.join("session-state"), false, &connection)?;
@@ -178,28 +181,30 @@ pub(crate) fn get_sessions_internal(
                 last_cursor: 0,
             });
 
-            all_sessions.extend(sessions);
         } else {
-            let cache = copilot_guard
-                .as_mut()
-                .expect("cache is Some after should_full_scan check");
+            let mut cache = copilot_guard.as_ref().expect("cache is initialized").clone();
             scan_copilot_incremental_internal(
                 &resolved_copilot.join("session-state"),
                 false,
                 &connection,
-                cache,
+                &mut cache,
             )?;
             if show_archived {
                 scan_copilot_incremental_internal(
                     &resolved_copilot.join("session-state-archive"),
                     true,
                     &connection,
-                    cache,
+                    &mut cache,
                 )?;
             }
-            all_sessions.extend(cache.sessions.iter().cloned());
+            *copilot_guard = Some(cache);
         }
-
+        Ok(())
+        })();
+        if result.is_err() {
+            failed.push(COPILOT_PROVIDER);
+        }
+        all_sessions.extend(copilot_guard.iter().flat_map(|cache| cache.sessions.iter().cloned()));
     }
 
     // ── OpenCode provider ─────────────────────────────────────────────────────
@@ -235,9 +240,9 @@ pub(crate) fn get_sessions_internal(
                     .unwrap_or(true);
 
             if should_full_scan(&oc_guard, opencode_force_full) {
-                match scan_opencode_sessions_internal(oc_root, show_archived, &connection) {
-                    Ok(sessions) => {
-                        let max_cursor = get_opencode_max_cursor(oc_root).unwrap_or(0);
+                match scan_opencode_sessions_internal(oc_root, show_archived, connection)
+                    .and_then(|sessions| Ok((sessions, get_opencode_max_cursor(oc_root)?))) {
+                    Ok((sessions, max_cursor)) => {
                         *oc_guard = Some(ProviderCache {
                             sessions: sessions.clone(),
                             session_mtimes: HashMap::new(),
@@ -247,19 +252,22 @@ pub(crate) fn get_sessions_internal(
                         all_sessions.extend(sessions);
                     }
                     Err(error) => {
-                        eprintln!("opencode provider error (ignored): {error}");
+                        eprintln!("opencode provider error: {error}");
+                        failed.push(OPENCODE_PROVIDER);
+                        all_sessions.extend(oc_guard.iter().flat_map(|cache| cache.sessions.iter().cloned()));
                     }
                 }
             } else {
-                let cache = oc_guard
-                    .as_mut()
-                    .expect("cache is Some after should_full_scan check");
+                let mut cache = oc_guard.as_ref().expect("cache is initialized").clone();
                 if let Err(e) =
-                    scan_opencode_incremental_internal(oc_root, show_archived, &connection, cache)
+                    scan_opencode_incremental_internal(oc_root, show_archived, connection, &mut cache)
                 {
-                    eprintln!("opencode incremental scan error (ignored): {e}");
+                    eprintln!("opencode incremental scan error: {e}");
+                    failed.push(OPENCODE_PROVIDER);
+                } else {
+                    *oc_guard = Some(cache);
                 }
-                all_sessions.extend(cache.sessions.iter().cloned());
+                all_sessions.extend(oc_guard.iter().flat_map(|cache| cache.sessions.iter().cloned()));
             }
 
         }
@@ -307,19 +315,22 @@ pub(crate) fn get_sessions_internal(
                         all_sessions.extend(sessions);
                     }
                     Err(error) => {
-                        eprintln!("codex provider error (ignored): {error}");
+                        eprintln!("codex provider error: {error}");
+                        failed.push(CODEX_PROVIDER);
+                        all_sessions.extend(codex_guard.iter().flat_map(|cache| cache.sessions.iter().cloned()));
                     }
                 }
             } else {
-                let cache = codex_guard
-                    .as_mut()
-                    .expect("cache is Some after should_full_scan check");
+                let mut cache = codex_guard.as_ref().expect("cache is initialized").clone();
                 if let Err(error) =
-                    scan_codex_incremental_internal(codex_root, show_archived, &connection, cache)
+                    scan_codex_incremental_internal(codex_root, show_archived, connection, &mut cache)
                 {
-                    eprintln!("codex incremental scan error (ignored): {error}");
+                    eprintln!("codex incremental scan error: {error}");
+                    failed.push(CODEX_PROVIDER);
+                } else {
+                    *codex_guard = Some(cache);
                 }
-                all_sessions.extend(cache.sessions.iter().cloned());
+                all_sessions.extend(codex_guard.iter().flat_map(|cache| cache.sessions.iter().cloned()));
             }
 
         }
@@ -367,19 +378,22 @@ pub(crate) fn get_sessions_internal(
                         all_sessions.extend(sessions);
                     }
                     Err(error) => {
-                        eprintln!("claude provider error (ignored): {error}");
+                        eprintln!("claude provider error: {error}");
+                        failed.push(CLAUDE_PROVIDER);
+                        all_sessions.extend(claude_guard.iter().flat_map(|cache| cache.sessions.iter().cloned()));
                     }
                 }
             } else {
-                let cache = claude_guard
-                    .as_mut()
-                    .expect("cache is Some after should_full_scan check");
+                let mut cache = claude_guard.as_ref().expect("cache is initialized").clone();
                 if let Err(error) =
-                    scan_claude_incremental_internal(claude_root, show_archived, &connection, cache)
+                    scan_claude_incremental_internal(claude_root, show_archived, connection, &mut cache)
                 {
-                    eprintln!("claude incremental scan error (ignored): {error}");
+                    eprintln!("claude incremental scan error: {error}");
+                    failed.push(CLAUDE_PROVIDER);
+                } else {
+                    *claude_guard = Some(cache);
                 }
-                all_sessions.extend(cache.sessions.iter().cloned());
+                all_sessions.extend(claude_guard.iter().flat_map(|cache| cache.sessions.iter().cloned()));
             }
 
         }
@@ -431,31 +445,49 @@ pub(crate) fn get_sessions_internal(
                         all_sessions.extend(sessions);
                     }
                     Err(error) => {
-                        eprintln!("antigravity provider error (ignored): {error}");
+                        eprintln!("antigravity provider error: {error}");
+                        failed.push(ANTIGRAVITY_PROVIDER);
+                        all_sessions.extend(antigravity_guard.iter().flat_map(|cache| cache.sessions.iter().cloned()));
                     }
                 }
             } else {
-                let cache = antigravity_guard
-                    .as_mut()
-                    .expect("cache is Some after should_full_scan check");
+                let mut cache = antigravity_guard.as_ref().expect("cache is initialized").clone();
                 if let Err(error) = scan_antigravity_incremental_internal(
                     antigravity_root,
                     show_archived,
-                    &connection,
-                    cache,
+                    connection,
+                    &mut cache,
                 ) {
-                    eprintln!("antigravity incremental scan error (ignored): {error}");
+                    eprintln!("antigravity incremental scan error: {error}");
+                    failed.push(ANTIGRAVITY_PROVIDER);
+                } else {
+                    *antigravity_guard = Some(cache);
                 }
-                all_sessions.extend(cache.sessions.iter().cloned());
+                all_sessions.extend(antigravity_guard.iter().flat_map(|cache| cache.sessions.iter().cloned()));
             }
 
         }
     }
 
+    for (provider, resolved) in [
+        (OPENCODE_PROVIDER, &resolved_opencode),
+        (CODEX_PROVIDER, &resolved_codex),
+        (CLAUDE_PROVIDER, &resolved_claude),
+        (ANTIGRAVITY_PROVIDER, &resolved_antigravity),
+    ] {
+        if resolved.is_none() && providers.iter().any(|enabled| enabled == provider) {
+            failed.push(provider);
+            all_sessions.extend(load_sessions_cache_from_db(connection, Some(provider))?);
+        }
+    }
+    if !show_archived {
+        all_sessions.retain(|session| !session.is_archived);
+    }
     refresh_session_project_metadata(connection, &mut all_sessions)?;
 
     apply_session_metadata(connection, &mut all_sessions)?;
     all_sessions.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+    let providers: Vec<_> = providers.into_iter().filter(|provider| !failed.contains(&provider.as_str())).collect();
     // 冷啟動占位資料必須與本次回傳一致，包含路徑轉換及 Git 專案資訊。
     save_sessions_cache_to_db(connection, &providers, &all_sessions)?;
     // 顯示快取成功保存後才推進磁碟掃描游標，避免中斷時游標超前而漏掉 session。
@@ -478,7 +510,11 @@ pub(crate) fn get_sessions_internal(
     }
     cleanup_usage_for_missing_sessions(connection, &providers)?;
 
-    Ok(all_sessions)
+    Ok(SessionsScanResult {
+        has_snapshot: !providers.is_empty() || !all_sessions.is_empty(),
+        sessions: all_sessions,
+        failed_providers: failed,
+    })
 }
 
 pub(crate) fn refresh_session_project_metadata(

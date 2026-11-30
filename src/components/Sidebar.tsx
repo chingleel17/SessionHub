@@ -37,6 +37,7 @@ type Props = {
   onCopyProjectPath: (path: string) => void;
   onCollapseToggle: () => void;
   onRefresh: () => void;
+  sessionRefreshNotice?: string;
   onConfigurePath: () => void;
   onRequestProjectPicker: () => void;
 };
@@ -86,6 +87,7 @@ export function Sidebar({
   onCopyProjectPath,
   onCollapseToggle,
   onRefresh,
+  sessionRefreshNotice,
   onConfigurePath,
   onRequestProjectPicker,
 }: Props) {
@@ -474,6 +476,7 @@ export function Sidebar({
           <strong>v{packageJson.version}</strong>
         </div>
 
+        {sessionRefreshNotice && <p className="placeholder-copy" role="status">{sessionRefreshNotice}</p>}
         <div className="sidebar-realtime-row">
           <div className={`sidebar-realtime realtime-${realtimeStatus}`}>
             <span className="realtime-dot" />

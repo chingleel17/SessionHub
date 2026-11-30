@@ -70,7 +70,16 @@ pub(crate) const PROVIDER_REFRESH_DEDUP_MS: u64 = 1_500;
 /// 觸發全掃描的閾值（秒），超過此值自動執行全掃
 pub(crate) const FULL_SCAN_THRESHOLD_SECS: u64 = 1800;
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionsScanResult {
+    pub(crate) sessions: Vec<SessionInfo>,
+    pub(crate) failed_providers: Vec<&'static str>,
+    pub(crate) has_snapshot: bool,
+}
+
 /// 單一 provider 的記憶體快取
+#[derive(Clone)]
 pub(crate) struct ProviderCache {
     /// 上次掃描的結果
     pub(crate) sessions: Vec<SessionInfo>,

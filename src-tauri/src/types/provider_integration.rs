@@ -89,12 +89,3 @@ pub(crate) struct CopilotWatchSnapshot {
     pub(crate) active_workspace_mtime_ms: u128,
     pub(crate) archived_workspace_mtime_ms: u128,
 }
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct OpenCodeWatchSnapshot {
-    pub(crate) db_exists: bool,
-    pub(crate) wal_exists: bool,
-    pub(crate) db_mtime_ms: u128,
-    pub(crate) wal_mtime_ms: u128,
-    pub(crate) max_cursor: Option<i64>,
-}

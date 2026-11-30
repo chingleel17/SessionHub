@@ -8,6 +8,7 @@ import type {
   ProjectGroup,
   SessionActivityStatus,
   SessionInfo,
+  SessionsScanResult,
   SessionTargetedPayload,
 } from "../types";
 
@@ -66,15 +67,15 @@ function createSessionTargetedHandler(
     if (!isMounted()) return;
 
     if (updated) {
-      queryClient.setQueriesData<SessionInfo[]>(
+      queryClient.setQueriesData<SessionsScanResult>(
         { queryKey: ["sessions"], exact: false },
         (old) => {
           if (!old) return old;
-          const idx = old.findIndex((s) => s.id === updated.id);
-          if (idx === -1) return [...old, updated];
-          const next = [...old];
+          const idx = old.sessions.findIndex((s) => s.id === updated.id);
+          if (idx === -1) return { ...old, sessions: [...old.sessions, updated] };
+          const next = [...old.sessions];
           next[idx] = updated;
-          return next;
+          return { ...old, sessions: next };
         },
       );
     } else {

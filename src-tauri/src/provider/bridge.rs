@@ -239,38 +239,6 @@ pub(crate) fn is_relevant_copilot_event(event: &notify::Event, session_roots: &[
 
 // ── OpenCode Watch Snapshot ──────────────────────────────────────────────────
 
-pub(crate) fn build_opencode_watch_snapshot(opencode_root: &Path) -> OpenCodeWatchSnapshot {
-    let db_path = opencode_root.join("opencode.db");
-    let wal_path = opencode_root.join("opencode.db-wal");
-    let session_storage = opencode_root.join("storage").join("session");
-    let message_storage = opencode_root.join("storage").join("message");
-
-    OpenCodeWatchSnapshot {
-        db_exists: db_path.exists() || session_storage.exists(),
-        wal_exists: wal_path.exists() || message_storage.exists(),
-        db_mtime_ms: path_mtime_millis(&db_path).max(path_mtime_millis(&session_storage)),
-        wal_mtime_ms: path_mtime_millis(&wal_path).max(path_mtime_millis(&message_storage)),
-        max_cursor: None,
-    }
-}
-
-pub(crate) fn should_emit_opencode_refresh(
-    opencode_root: &Path,
-    snapshot_state: &Arc<Mutex<OpenCodeWatchSnapshot>>,
-) -> Result<bool, String> {
-    let next_snapshot = build_opencode_watch_snapshot(opencode_root);
-    let mut current_snapshot = snapshot_state
-        .lock()
-        .map_err(|_| "failed to lock opencode watcher snapshot".to_string())?;
-
-    if *current_snapshot == next_snapshot {
-        return Ok(false);
-    }
-
-    *current_snapshot = next_snapshot;
-    Ok(true)
-}
-
 pub(crate) fn is_relevant_opencode_event(event: &notify::Event, opencode_root: &Path) -> bool {
     if !is_relevant_watcher_event_kind(&event.kind) {
         return false;
@@ -282,8 +250,7 @@ pub(crate) fn is_relevant_opencode_event(event: &notify::Event, opencode_root: &
     let message_storage = opencode_root.join("storage").join("message");
 
     event.paths.iter().any(|path| {
-        path == opencode_root
-            || path == &db_path
+        path == &db_path
             || path == &wal_path
             || path.starts_with(&session_storage)
             || path.starts_with(&message_storage)

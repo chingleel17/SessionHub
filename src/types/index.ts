@@ -1,3 +1,9 @@
+export type SessionsScanResult = {
+  sessions: SessionInfo[];
+  failedProviders: string[];
+  hasSnapshot: boolean;
+};
+
 export type SessionInfo = {
     id: string;
     provider: string;

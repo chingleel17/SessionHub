@@ -55,6 +55,8 @@ export const zhTwMessages = {
   "app.actions.startDashboard": "開始實作 Dashboard",
   "app.actions.configureCopilotPath": "設定 Copilot 路徑",
   "app.actions.refresh": "重新整理",
+  "app.sessions.refreshFailed": "無法讀取工作階段清單，請重新整理再試。",
+  "app.sessions.providersNotUpdated": "未能更新的來源：",
   "app.initialized.title": "目前已初始化",
   "app.initialized.item1": "Tauri 2 + React + TypeScript 專案骨架",
   "app.initialized.item2": "亮色主題 token 結構",

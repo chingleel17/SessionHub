@@ -9,9 +9,9 @@ use notify::{recommended_watcher, RecursiveMode, Watcher};
 use tauri::{Emitter, Manager};
 
 use crate::provider::{
-    build_copilot_watch_snapshot, build_opencode_watch_snapshot, emit_provider_refresh,
+    build_copilot_watch_snapshot, emit_provider_refresh,
     is_relevant_copilot_event, is_relevant_opencode_event, matched_bridge_providers,
-    process_provider_bridge_event, should_emit_copilot_refresh, should_emit_opencode_refresh,
+    process_provider_bridge_event, should_emit_copilot_refresh,
 };
 use crate::settings::{
     provider_bridge_dir, resolve_claude_root, resolve_codex_root, resolve_copilot_root,
@@ -100,60 +100,44 @@ pub(crate) fn create_sessions_watcher(
 pub(crate) fn create_opencode_watcher(
     app: &tauri::AppHandle,
     opencode_root: &Path,
-    refresh_state: Arc<Mutex<HashMap<String, Instant>>>,
 ) -> Result<notify::RecommendedWatcher, String> {
-    let db_path = opencode_root.join("opencode.db");
-    let wal_path = opencode_root.join("opencode.db-wal");
+    let handle = app.clone();
+    create_opencode_source_watcher(opencode_root, move || {
+        if let Ok(event) = crate::provider::provider_refresh_event_name(OPENCODE_PROVIDER) {
+            let _ = handle.emit(event, ());
+        }
+    })
+}
+
+pub(crate) fn create_opencode_source_watcher(
+    opencode_root: &Path,
+    on_refresh: impl Fn() + Send + Sync + 'static,
+) -> Result<notify::RecommendedWatcher, String> {
     let session_storage = opencode_root.join("storage").join("session");
     let message_storage = opencode_root.join("storage").join("message");
 
-    if !db_path.exists() && !session_storage.exists() {
-        return Err(format!(
-            "opencode db or legacy session storage does not exist at {}",
-            opencode_root.display()
-        ));
-    }
-
-    let app_handle = app.clone();
+    let on_refresh = Arc::new(on_refresh);
     let watch_root = opencode_root.to_path_buf();
-    let snapshot_state = Arc::new(Mutex::new(build_opencode_watch_snapshot(&watch_root)));
-    let last_event: Arc<Mutex<Instant>> = Arc::new(Mutex::new(Instant::now()));
-    let debounce_running: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
+    let last_event = Arc::new(Mutex::new(None::<Instant>));
 
     let mut watcher = recommended_watcher(move |result: notify::Result<notify::Event>| {
         if let Ok(event) = result {
             if !is_relevant_opencode_event(&event, &watch_root) {
                 return;
             }
-            if let Ok(mut ts) = last_event.lock() {
-                *ts = Instant::now();
-            }
-            if debounce_running
-                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-                .is_err()
-            {
+            let Ok(mut pending) = last_event.lock() else { return; };
+            if pending.replace(Instant::now()).is_some() {
                 return;
             }
             let le = Arc::clone(&last_event);
-            let handle = app_handle.clone();
-            let running = Arc::clone(&debounce_running);
-            let refreshes = Arc::clone(&refresh_state);
-            let watched_root = watch_root.clone();
-            let tracked_snapshot = Arc::clone(&snapshot_state);
+            let on_refresh = Arc::clone(&on_refresh);
             thread::spawn(move || loop {
                 thread::sleep(Duration::from_millis(OPENCODE_DEBOUNCE_MS));
-                let elapsed = le.lock().map(|ts| ts.elapsed()).unwrap_or_default();
-                if elapsed >= Duration::from_millis(OPENCODE_DEBOUNCE_MS) {
-                    running.store(false, Ordering::SeqCst);
-                    match should_emit_opencode_refresh(&watched_root, &tracked_snapshot) {
-                        Ok(true) => {
-                            let _ = emit_provider_refresh(&handle, &refreshes, OPENCODE_PROVIDER);
-                        }
-                        Ok(false) => {}
-                        Err(error) => {
-                            eprintln!("failed to verify opencode watcher refresh: {error}");
-                        }
-                    }
+                let Ok(mut pending) = le.lock() else { break; };
+                if pending.is_some_and(|ts| ts.elapsed() >= Duration::from_millis(OPENCODE_DEBOUNCE_MS)) {
+                    *pending = None;
+                    drop(pending);
+                    on_refresh();
                     break;
                 }
             });
@@ -164,16 +148,6 @@ pub(crate) fn create_opencode_watcher(
     watcher
         .watch(opencode_root, RecursiveMode::NonRecursive)
         .map_err(|error| format!("failed to watch {}: {error}", opencode_root.display()))?;
-    if db_path.exists() {
-        watcher
-            .watch(&db_path, RecursiveMode::NonRecursive)
-            .map_err(|error| format!("failed to watch {}: {error}", db_path.display()))?;
-    }
-    if wal_path.exists() {
-        watcher
-            .watch(&wal_path, RecursiveMode::NonRecursive)
-            .map_err(|error| format!("failed to watch {}: {error}", wal_path.display()))?;
-    }
     if session_storage.exists() {
         watcher
             .watch(&session_storage, RecursiveMode::Recursive)
@@ -555,14 +529,10 @@ pub(crate) fn restart_session_watcher_internal(
         *session_watcher = None;
     }
 
-    // OpenCode watcher
-    if enabled_providers.iter().any(|p| p == OPENCODE_PROVIDER) && !opencode_bridge_active {
+    // OpenCode 改名不一定有 bridge 訊號，因此仍監看 DB 與 WAL。
+    if enabled_providers.iter().any(|p| p == OPENCODE_PROVIDER) {
         if let Ok(oc_root) = resolve_opencode_root(opencode_root) {
-            match create_opencode_watcher(
-                app,
-                &oc_root,
-                Arc::clone(&watcher_state.last_provider_refresh),
-            ) {
+            match create_opencode_watcher(app, &oc_root) {
                 Ok(watcher) => {
                     let mut oc_watcher = watcher_state
                         .opencode
