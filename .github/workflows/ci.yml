@@ -41,6 +41,9 @@ jobs:
       - name: TypeScript type-check & frontend build
         run: bun run build
 
+      - name: Frontend unit tests
+        run: bun test
+
       - name: Rust unit tests
         working-directory: src-tauri
         run: cargo test

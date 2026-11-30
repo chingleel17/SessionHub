@@ -37,7 +37,7 @@ test("分層載入時 active 可操作，背景資料加入保留選取與收折
   const reads: string[] = [];
   const props: ComponentProps<typeof PlansSpecsView> = {
     sisyphusData: undefined, openspecData: activeData,
-    isLoading: true, isRefreshing: true, loadingMessage: "Loading main specs in the background…",
+    isLoading: true, isRefreshing: true, loadingMessage: "Loading main specs in the background…", loadingSection: "specs",
     onReadFileContent: async () => "",
     onReadOpenspecFile: async (_, path) => { reads.push(path); return "# Active proposal"; },
     onWriteOpenspecFile: async () => undefined,
@@ -53,10 +53,19 @@ test("分層載入時 active 可操作，背景資料加入保留選取與收折
     expect(button).not.toBeNull();
     await act(async () => button?.click());
   };
+  // 載入提示只顯示在對應目錄內，需展開該目錄才看得到
+  const expandGroup = async (selector: string, label: string) => {
+    const header = Array.from(container.querySelectorAll<HTMLButtonElement>(selector))
+      .find((button) => button.textContent?.includes(label));
+    expect(header).toBeDefined();
+    await act(async () => header?.click());
+  };
 
   try {
     await render({});
     expect(container.textContent).toContain("current-change");
+    expect(container.querySelector('[role="status"]')).toBeNull();
+    await expandGroup(".tree-subgroup-btn--section", "Specs");
     expect(container.querySelector('[role="status"]')?.textContent).toContain("main specs");
     const change = Array.from(container.querySelectorAll<HTMLButtonElement>(".tree-subgroup-btn"))
       .find((button) => button.textContent?.includes("current-change"));
@@ -72,23 +81,24 @@ test("分層載入時 active 可操作，背景資料加入保留選取與收折
     await render({
       isLoading: false,
       openspecData: { ...activeData, specs: [{ name: "main-spec", path: "C:/project/openspec/specs/main-spec/spec.md" }] },
-      loadingMessage: "Loading archived changes in the background…", refreshToken: "1:2:0",
+      loadingMessage: "Loading archived changes in the background…", loadingSection: "archived", refreshToken: "1:2:0",
     });
     expect(container.querySelector(".explorer-list-section")).toBeNull();
     expect(container.textContent).toContain("Active proposal");
     await click(".explorer-list-source-header");
     expect(container.querySelector(".explorer-list-row-name")?.textContent).toBe("current-change");
 
-    await render({ isRefreshing: false, loadingMessage: undefined, error: "Archive unavailable" });
+    await render({ isRefreshing: false, loadingMessage: undefined, loadingSection: undefined, error: "Archive unavailable" });
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("Archive unavailable");
     expect(container.textContent).toContain("current-change");
     expect(container.textContent).toContain("Active proposal");
 
     const empty: OpenSpecData = { schema: null, activeChanges: [], specs: [], archivedChanges: [] };
-    await render({ openspecData: empty, loadingMessage: "Loading main specs in the background…", error: undefined });
+    await render({ openspecData: empty, loadingMessage: "Loading main specs in the background…", loadingSection: "specs", error: undefined });
     expect(container.textContent).not.toContain("No plan or spec data");
+    await expandGroup(".explorer-list-group-header", "Specs");
     expect(container.querySelector('[role="status"]')).not.toBeNull();
-    await render({ loadingMessage: undefined });
+    await render({ loadingMessage: undefined, loadingSection: undefined });
     expect(container.textContent).toContain("No plan or spec data");
   } finally {
     await act(async () => root.unmount());
