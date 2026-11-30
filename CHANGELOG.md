@@ -13,6 +13,51 @@
 
 ## [Unreleased]
 
+## [0.1.11] - 2026-11-30
+
+### 新增
+
+- macOS（Apple Silicon）正式支援：選單列 template 圖示（以空心／半實／實心表示用量等級）、隨系統外觀切換的多外觀 Dock 圖示、Liquid Glass 選單列面板並跟隨深淺色模式，release 同步提供 `.dmg`
+- 額度 overlay 與活動快照：overlay 顯示處理中 session 狀態燈（合併 hook 事件與 herdr 偵測），overlay 與 widget 共用 activity-snapshot.json；macOS 上 overlay 可顯示於其他 App 的全螢幕 Space
+- Token 用量分析重構：新增事件帳本索引、趨勢圖表、工作階段明細，以及全域消耗分析工作區與模型價格管理
+- 同步 OpenAI 官方模型價格，可更新既有用量估算並支援 Fast 模式別名費用
+- Codex 重置券：到期彙總、每日提醒與到期前自動使用，並指定最早到期的可用券；新增手動重置額度消耗指令與二次確認
+- Quota 快照保留並顯示 Claude、Copilot 與 Codex 方案資訊
+- Plans & Specs Explorer 新增來源分層（Sisyphus／OpenSpec），三種檢視模式皆可獨立展開收折；OpenSpec change 顯示 proposal／design／tasks 以外的 md 檔
+- 檢視器與側邊欄專案列表改用自訂右鍵選單（複製、全選、複製路徑、以預設程式開啟、釘選、開啟專案目錄等）
+- Agents 支援子專案技能探索與手動刷新快取
+- MCP 新增 server 時可選擇目標平台，支援 OpenCode v1／v2、JSONC 與 Copilot 專案設定路徑
+- herdr 狀態列 mod 與安裝腳本（`scripts/install-herdr-status.mjs`），於 herdr 狀態列顯示 SessionHub 額度、agent 數量與待介入提示
+- 相容 OpenCode 2.0 plugin 格式與事件
+
+### 調整
+
+- OpenSpec、AGENTS.md 與 Skills 改為分層載入：優先呈現根目錄資料，再於背景補齊子目錄與全域資料
+- 工作階段統計與工具可用性檢查移至背景執行，用量 API 與更新流程加入逾時處理，避免阻塞 IPC
+- 改善跨 CLI 介入通知與工作狀態同步
+- provider bridge 檔定期清理，只保留近 3 天記錄
+- OpenCode OpenAI 憑證改為優先從 opencode.db 讀取，macOS 上 Claude 憑證改從 Keychain 讀取
+- 統一 Explorer 三種模式的字體層級、內距與 hover 樣式
+
+### 修正
+
+- 恢復 session 清單重新整理，並同步 OpenCode session 改名
+- 修正 session 快取殘留、冷啟動快取專案路徑與名稱錯誤，以及掃描逾時時無限等待的問題
+- 修正個別專案 OpenSpec 持續載入、Plan 掃描阻塞與目錄連結循環問題
+- 修正 quota overlay 右側內容被裁切，並移除外圍陰影
+- 修正多個執行緒同時處理 bridge 事件造成燈號倒退
+- 修正系統匣面板提示被裁切，並將動態額度視窗標籤依語系本地化
+- 修正 MCP 設定檔開啟與 opencode.json 含註解時的解析問題；編輯或改名已停用的 Codex／OpenCode server 時保留停用旗標
+- 修正 provider 更新提醒的誤判
+- 修正 ContentViewer 渲染 OpenSpec tasks.md 時重複出現核取方塊
+
+### 相依套件
+
+- tauri 2.11.5 → 2.12.7；tauri-plugin-dialog 2.7.3 → 2.8.4、tauri-plugin-notification 2.4.0 → 2.8.1、tauri-plugin-opener 2.5.5 → 2.7.3、tauri-plugin-single-instance 2.4.4 → 2.5.5、tauri-plugin-autostart 2.5.1 → 2.7.0、tauri-plugin-window-state 2.4.1 → 2.5.0
+- rusqlite 0.40.2 → 0.43.0、notify 8.2.0 → 9.0.0、ureq 3.4.0 → 3.5.2、sha2 0.10.9 → 0.11.1
+- @tauri-apps/api 2.11.1 → 2.12.2 等前端 Tauri 套件；新增 recharts
+- happy-dom 升級至 21.0.4，修補安全性漏洞（GHSA-834v-8h66-3h79）
+
 ## [0.1.10] - 2026-09-09
 
 ### 新增
@@ -94,7 +139,8 @@
 - 多語系介面（繁體中文／English）
 - Minimal UI 設計系統：統一 design token、玻璃浮層、Linear 式分頁、自訂 scrollbar、`prefers-reduced-motion` 支援
 
-[Unreleased]: https://github.com/chingleel17/SessionHub/compare/v0.1.10...HEAD
+[Unreleased]: https://github.com/chingleel17/SessionHub/compare/v0.1.11...HEAD
+[0.1.11]: https://github.com/chingleel17/SessionHub/compare/v0.1.10...v0.1.11
 [0.1.10]: https://github.com/chingleel17/SessionHub/compare/v0.1.9...v0.1.10
 [0.1.9]: https://github.com/chingleel17/SessionHub/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/chingleel17/SessionHub/compare/v0.1.7...v0.1.8
