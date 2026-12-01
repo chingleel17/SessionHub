@@ -16,7 +16,7 @@
   - `claude` → `claude --resume=<session_id>`
   - `codex` → `codex resume <session_id>`
   - `copilot` → `copilot --resume=<session_id>`
-  - `opencode` → `opencode session <session_id>`
+  - `opencode` → `opencode --session <session_id>`
 - **AND** 終端以保留模式啟動（pwsh `-NoExit` / cmd `/K`），指令結束後視窗不自動關閉
 
 #### Scenario: 不支援的 provider
@@ -33,6 +33,16 @@
 
 - **WHEN** SessionCard 渲染開啟按鈕
 - **THEN** 按鈕 tooltip / aria-label SHALL 標明將以該 session 的 provider 工具開啟
+
+#### Scenario: 續接 OpenCode V2 對話
+
+- **WHEN** 使用者透過一般終端或可用的 Herdr launcher 開啟 V2 對話，且目標 CLI 與資料來源匹配
+- **THEN** 系統 SHALL 以原始 ID 續接既有對話，複製指令亦使用 `opencode --session <session_id>`
+
+#### Scenario: V2 續接來源不符或 ID 已不存在
+
+- **WHEN** 選定終端不能確認有效 CLI 與所選 V2 資料來源相符，或對話 ID 已不存在
+- **THEN** 系統 SHALL 提示使用者檢查 CLI、資料來源或刷新清單，且 SHALL NOT 發出可能開成新對話的啟動指令
 
 ### Requirement: 設定頁預設啟動工具選項
 
