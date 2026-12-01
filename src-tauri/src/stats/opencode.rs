@@ -6,6 +6,9 @@ use std::time::UNIX_EPOCH;
 use rusqlite::{Connection, OpenFlags};
 
 use crate::sessions::dir_mtime_secs;
+use crate::sessions::opencode_v2::{
+    open_opencode_v2, read_v2_messages, v2_messages_fingerprint, v2_session_location,
+};
 use crate::types::{OpencodeMessage, SessionStats, UsageEventRecord};
 
 use super::{get_session_stats_cache, upsert_session_stats_cache};
@@ -205,8 +208,29 @@ fn scan_opencode_parts_for_message(storage_root: &Path, message_id: &str) -> Vec
     tools
 }
 
+/// 讀取 V2 session 的統計用訊息與各訊息的工具名稱；讀取失敗回報錯誤，不視為零用量。
+fn load_opencode_v2_stats_messages(
+    opencode_root: &Path,
+    session_id: &str,
+) -> Result<Vec<(OpencodeMessage, Vec<String>)>, String> {
+    let connection = open_opencode_v2(opencode_root)?;
+    Ok(read_v2_messages(&connection, session_id)?
+        .iter()
+        .filter_map(|message| {
+            message
+                .to_stats_message(session_id)
+                .map(|stats_message| (stats_message, message.tool_names()))
+        })
+        .collect())
+}
+
 /// 計算 OpenCode session 的統計資料
 pub(crate) fn calculate_opencode_session_stats(message_dir: &Path) -> Result<SessionStats, String> {
+    if let Some((opencode_root, session_id)) = v2_session_location(message_dir) {
+        let messages = load_opencode_v2_stats_messages(&opencode_root, &session_id)?;
+        return Ok(compute_opencode_stats(&messages));
+    }
+
     let storage_root = message_dir
         .parent()
         .and_then(|p| p.parent())
@@ -217,10 +241,24 @@ pub(crate) fn calculate_opencode_session_stats(message_dir: &Path) -> Result<Ses
         .and_then(|n| n.to_str())
         .unwrap_or("");
 
-    let messages = scan_opencode_messages_for_session(storage_root, session_id);
+    let messages = scan_opencode_messages_for_session(storage_root, session_id)
+        .into_iter()
+        .map(|message| {
+            let tools = if message.role == "assistant" {
+                scan_opencode_parts_for_message(storage_root, &message.id)
+            } else {
+                Vec::new()
+            };
+            (message, tools)
+        })
+        .collect::<Vec<_>>();
+    Ok(compute_opencode_stats(&messages))
+}
 
+/// 由訊息與其工具名稱彙整統計；token 只取單則助理訊息，不另計 session 累計值。
+fn compute_opencode_stats(messages: &[(OpencodeMessage, Vec<String>)]) -> SessionStats {
     if messages.is_empty() {
-        return Ok(SessionStats::default());
+        return SessionStats::default();
     }
 
     let mut stats = SessionStats::default();
@@ -228,7 +266,7 @@ pub(crate) fn calculate_opencode_session_stats(message_dir: &Path) -> Result<Ses
     let mut min_time: Option<i64> = None;
     let mut max_time: Option<i64> = None;
 
-    for msg in &messages {
+    for (msg, tools) in messages {
         if let Some(time) = msg.time() {
             let t = time.completed.or(time.created);
             if let Some(t) = t {
@@ -252,10 +290,9 @@ pub(crate) fn calculate_opencode_session_stats(message_dir: &Path) -> Result<Ses
                 if let Some(model) = msg.model_id() {
                     models_used.insert(model.to_string());
                 }
-                let tool_names = scan_opencode_parts_for_message(storage_root, &msg.id);
-                for tool_name in tool_names {
+                for tool_name in tools {
                     stats.tool_call_count += 1;
-                    *stats.tool_breakdown.entry(tool_name).or_insert(0) += 1;
+                    *stats.tool_breakdown.entry(tool_name.clone()).or_insert(0) += 1;
                 }
             }
             _ => {}
@@ -271,18 +308,27 @@ pub(crate) fn calculate_opencode_session_stats(message_dir: &Path) -> Result<Ses
         }
     }
 
-    Ok(stats)
+    stats
 }
 
 pub(crate) fn build_opencode_usage_events(
     message_dir: &Path,
     session_id: &str,
 ) -> Result<Vec<UsageEventRecord>, String> {
-    let storage_root = message_dir
-        .parent()
-        .and_then(Path::parent)
-        .ok_or_else(|| "cannot determine storage root from message_dir".to_string())?;
-    let mut events = scan_opencode_messages_for_session(storage_root, session_id)
+    let messages = if let Some((opencode_root, v2_session_id)) = v2_session_location(message_dir) {
+        load_opencode_v2_stats_messages(&opencode_root, &v2_session_id)?
+            .into_iter()
+            .map(|(message, _tools)| message)
+            .collect()
+    } else {
+        let storage_root = message_dir
+            .parent()
+            .and_then(Path::parent)
+            .ok_or_else(|| "cannot determine storage root from message_dir".to_string())?;
+        scan_opencode_messages_for_session(storage_root, session_id)
+    };
+    // 僅以單則助理訊息的用量建立事件；缺少時間者不猜測日期，session 累計值不另計。
+    let mut events = messages
         .into_iter()
         .filter(|message| message.role == "assistant")
         .filter_map(|message| {
@@ -333,11 +379,50 @@ pub(crate) fn build_opencode_usage_events(
     Ok(events)
 }
 
+/// V2 訊息狀態壓縮為快取指紋：最大更新時間（毫秒）與訊息筆數；任一改變即重新計算。
+fn opencode_v2_stats_fingerprint(max_updated_ms: i64, count: i64) -> i64 {
+    max_updated_ms.saturating_mul(1000).saturating_add(count)
+}
+
+fn get_opencode_v2_session_stats(
+    connection: &Connection,
+    opencode_root: &Path,
+    session_id: &str,
+) -> Result<SessionStats, String> {
+    let source = open_opencode_v2(opencode_root)?;
+    let (max_updated_ms, count) = v2_messages_fingerprint(&source, session_id)?;
+    drop(source);
+    let fingerprint = opencode_v2_stats_fingerprint(max_updated_ms, count);
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let is_live = max_updated_ms > 0 && max_updated_ms <= now_ms && now_ms - max_updated_ms < 300_000;
+
+    if !is_live {
+        if let Some((cached, mut stats)) = get_session_stats_cache(connection, session_id)? {
+            if cached == fingerprint {
+                stats.is_live = false;
+                return Ok(stats);
+            }
+        }
+    }
+
+    let messages = load_opencode_v2_stats_messages(opencode_root, session_id)?;
+    let mut stats = compute_opencode_stats(&messages);
+    stats.is_live = is_live;
+    if !is_live {
+        upsert_session_stats_cache(connection, session_id, fingerprint, &stats)?;
+    }
+    Ok(stats)
+}
+
 pub(crate) fn get_opencode_session_stats_internal(
     connection: &Connection,
     message_dir: &Path,
     session_id: &str,
 ) -> Result<SessionStats, String> {
+    if let Some((opencode_root, _)) = v2_session_location(message_dir) {
+        return get_opencode_v2_session_stats(connection, &opencode_root, session_id);
+    }
+
     let storage_root = message_dir
         .parent()
         .and_then(|p| p.parent())

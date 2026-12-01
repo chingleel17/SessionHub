@@ -1,4 +1,8 @@
-## ADDED Requirements
+## Purpose
+
+定義 SessionHub 如何增量掃描各 provider 的對話來源，以及何時重建掃描快取以維持清單與來源一致。
+
+## Requirements
 
 ### Requirement: Copilot session 增量掃描
 

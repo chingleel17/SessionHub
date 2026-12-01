@@ -1,4 +1,8 @@
-## ADDED Requirements
+## Purpose
+
+定義 SessionHub 如何跨 provider 搜尋對話文字，以及搜尋結果如何與既有清單篩選和狀態顯示整合。
+
+## Requirements
 
 ### Requirement: 跨 provider 對話內容搜尋指令
 

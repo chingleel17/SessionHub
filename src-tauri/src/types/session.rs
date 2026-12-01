@@ -43,6 +43,9 @@ pub(crate) struct SessionInfo {
     pub(crate) tags: Vec<String>,
     pub(crate) has_plan: bool,
     pub(crate) has_events: bool,
+    /// 來源資料唯讀（OpenCode V2）：封存、解除封存與刪除不可用
+    #[serde(default)]
+    pub(crate) source_read_only: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

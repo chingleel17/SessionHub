@@ -1780,6 +1780,7 @@ mod tests {
                 tags: Vec::new(),
                 has_plan: false,
                 has_events: true,
+                source_read_only: false,
             });
         }
         let backfill_handle = std::thread::spawn(move || {

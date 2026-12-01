@@ -193,6 +193,8 @@ fn allowed_command(executable: &str, args: &[&str]) -> bool {
         (name.as_str(), args),
         ("opencode", ["debug", "skill"])
             | ("opencode", ["debug", "config"])
+            | ("opencode", ["debug", "paths"])
+            | ("opencode", ["--version"])
             | ("copilot", ["mcp", "list", "--json"])
             | ("codex", ["mcp", "list", "--json"])
     )
@@ -308,7 +310,8 @@ fn run_process_internal(
     })
 }
 
-fn run_process(
+/// 執行唯讀允許清單內的 CLI 指令（含逾時與輸出上限）
+pub(crate) fn run_process(
     executable: &str,
     args: &[&str],
     cwd: &Path,

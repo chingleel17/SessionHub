@@ -8,6 +8,7 @@ import DOMPurify from "dompurify";
 import { marked } from "marked";
 
 import { useI18n } from "./i18n/I18nProvider";
+import { sessionSourceErrorKey } from "./utils/sessionSourceErrors";
 import type {
   AgentsMdScanResult,
   AgentsRootLinkStatus,
@@ -748,6 +749,11 @@ function App() {
     return queuedSave;
   };
 
+  const showSessionSourceError = (error: unknown) => {
+    const sourceErrorKey = sessionSourceErrorKey(error);
+    if (sourceErrorKey) showToast(t(sourceErrorKey));
+  };
+
   const archiveMutation = useMutation({
     mutationFn: (sessionId: string) =>
       invoke("archive_session", { rootDir: settingsQuery.data?.copilotRoot, sessionId }),
@@ -756,6 +762,7 @@ function App() {
       forceFullRef.current = true;
       await queryClient.invalidateQueries({ queryKey: ["sessions"] });
     },
+    onError: showSessionSourceError,
   });
 
   const unarchiveMutation = useMutation({
@@ -766,6 +773,7 @@ function App() {
       forceFullRef.current = true;
       await queryClient.invalidateQueries({ queryKey: ["sessions"] });
     },
+    onError: showSessionSourceError,
   });
 
   const deleteMutation = useMutation({
@@ -776,6 +784,7 @@ function App() {
       forceFullRef.current = true;
       await queryClient.invalidateQueries({ queryKey: ["sessions"] });
     },
+    onError: showSessionSourceError,
   });
 
   const saveMetaMutation = useMutation({
@@ -819,10 +828,16 @@ function App() {
   });
 
   const deleteEmptySessionsMutation = useMutation({
-    mutationFn: () =>
+    // 參數為唯讀來源中被略過的空對話數，僅用於回報；後端只刪除實際可刪的項目。
+    mutationFn: (_skippedReadOnlyCount: number) =>
       invoke<number>("delete_empty_sessions", { rootDir: settingsQuery.data?.copilotRoot }),
-    onSuccess: async (count) => {
-      showToast(t("toast.emptySessionsDeleted").replace("{count}", String(count)));
+    onSuccess: async (count, skippedReadOnlyCount) => {
+      const deletedMessage = t("toast.emptySessionsDeleted").replace("{count}", String(count));
+      showToast(
+        skippedReadOnlyCount > 0
+          ? `${deletedMessage} ${t("toast.readOnlySourceSkipped", { count: skippedReadOnlyCount })}`
+          : deletedMessage,
+      );
       forceFullRef.current = true;
       await queryClient.invalidateQueries({ queryKey: ["sessions"] });
     },
@@ -1151,6 +1166,12 @@ function App() {
       (sessionsQuery.data ?? []).filter(
         (session) => session.provider === "copilot" && !session.hasEvents,
       ).length,
+    [sessionsQuery.data],
+  );
+  // 批次清理只刪除 Copilot 空對話；唯讀來源的空對話一律略過並回報數量。
+  const skippedReadOnlyEmptySessionCount = useMemo(
+    () =>
+      (sessionsQuery.data ?? []).filter((session) => session.sourceReadOnly && !session.hasEvents).length,
     [sessionsQuery.data],
   );
 
@@ -1876,7 +1897,12 @@ function App() {
       });
       showToast(t("toast.toolOpened"));
     } catch (error) {
-      showToast(error instanceof Error ? error.message : t("toast.toolOpenFailed"));
+      const sourceErrorKey = sessionSourceErrorKey(error);
+      showToast(
+        sourceErrorKey
+          ? t(sourceErrorKey)
+          : error instanceof Error ? error.message : t("toast.toolOpenFailed"),
+      );
     } finally {
       launchInProgressRef.current = false;
       setLaunchingTarget(null);
@@ -2138,7 +2164,15 @@ function App() {
     await persistSettingsSilently(buildSettingsPayload({ analyticsPanelCollapsed: nextCollapsed }));
   };
 
+  /** V2 等唯讀來源不開啟寫入確認框，直接說明原因 */
+  const rejectReadOnlySource = (session: SessionInfo) => {
+    if (!session.sourceReadOnly) return false;
+    showToast(t("session.actions.readOnlySource"));
+    return true;
+  };
+
   const handleArchiveSession = (session: SessionInfo) => {
+    if (rejectReadOnlySource(session)) return;
     setConfirmDialog({
       title: t("dialog.archiveTitle"),
       message: `${t("session.confirm.archive")} ${session.summary?.trim() || session.id}?`,
@@ -2149,6 +2183,7 @@ function App() {
   };
 
   const handleUnarchiveSession = (session: SessionInfo) => {
+    if (rejectReadOnlySource(session)) return;
     setConfirmDialog({
       title: t("dialog.archiveTitle"),
       message: `${t("session.confirm.archive")} ${session.summary?.trim() || session.id}?`,
@@ -2159,6 +2194,7 @@ function App() {
   };
 
   const handleDeleteSession = (session: SessionInfo) => {
+    if (rejectReadOnlySource(session)) return;
     setConfirmDialog({
       title: t("dialog.deleteTitle"),
       message: `${t("session.confirm.delete")} ${session.summary?.trim() || session.id}?`,
@@ -2175,7 +2211,7 @@ function App() {
       message: t("session.confirm.deleteEmpty").replace("{count}", String(emptyCount)),
       actionLabel: t("session.actions.deleteEmpty"),
       tone: "danger",
-      onConfirm: () => deleteEmptySessionsMutation.mutate(),
+      onConfirm: () => deleteEmptySessionsMutation.mutate(skippedReadOnlyEmptySessionCount),
     });
   };
 

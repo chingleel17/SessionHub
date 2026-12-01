@@ -104,6 +104,17 @@ async function handleV2Event(event: any) {
         error: data.error?.message ?? null,
       }));
       break;
+    // 2.3.2 以執行生命週期事件回報活動狀態，不發送 session.status／session.idle
+    case "session.execution.started":
+      await appendRecord(buildRecord("session.active", timestamp, {
+        sessionId: data.sessionID ?? null,
+      }));
+      break;
+    case "session.execution.succeeded":
+      await appendRecord(buildRecord("session.idle", timestamp, {
+        sessionId: data.sessionID ?? null,
+      }));
+      break;
     case "session.status": {
       const status = data.status?.type ?? data.status;
       if (status === "busy" || status === "retry" || status === "idle") {

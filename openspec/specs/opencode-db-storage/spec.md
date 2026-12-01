@@ -1,4 +1,8 @@
-## ADDED Requirements
+## Purpose
+
+定義 SessionHub 如何從 OpenCode 本機 SQLite 資料庫取得對話與專案資訊，以及如何回退至舊版 JSON 儲存。
+
+## Requirements
 
 ### Requirement: SessionHub 支援從 OpenCode SQLite storage 讀取 session
 

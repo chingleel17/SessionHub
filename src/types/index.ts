@@ -22,6 +22,8 @@ export type SessionInfo = {
     tags: string[];
     hasPlan: boolean;
     hasEvents: boolean;
+    /** 來源資料唯讀（OpenCode 2.x）：封存、取消封存與刪除不可用 */
+    sourceReadOnly: boolean;
 };
 
 export type ProjectPathRemap = {

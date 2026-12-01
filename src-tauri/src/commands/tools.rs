@@ -10,13 +10,15 @@ use crate::openspec_scan::{
     read_openspec_file_internal, scan_openspec_internal, scan_openspec_section_internal,
     write_openspec_file_internal,
 };
+use crate::resource_discovery::run_process;
+use crate::sessions::opencode_v2::{verify_opencode_resume_source, OpencodeCliProbe};
 use crate::sessions::{
     herdr_server_is_running, herdr_tab_focus, launch_terminal, project_terminal_label,
     remember_herdr_tab, TerminalLaunchSpec,
 };
 use crate::settings::{
-    load_settings_internal, resolve_herdr_executable, resolve_terminal_launcher,
-    resolve_vscode_command, TERMINAL_LAUNCHER_HERDR,
+    load_settings_internal, resolve_herdr_executable, resolve_opencode_root,
+    resolve_terminal_launcher, resolve_vscode_command, TERMINAL_LAUNCHER_HERDR,
 };
 use crate::sisyphus::scan_sisyphus_internal;
 use crate::types::*;
@@ -239,6 +241,23 @@ pub(crate) fn resume_session_command(provider: &str, session_id: &str) -> Result
     }
 }
 
+const OPENCODE_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// 以 SessionHub 的環境探測終端將執行的 OpenCode CLI（版本與資料庫位置）
+fn probe_opencode_cli(cwd: &str) -> Result<OpencodeCliProbe, String> {
+    let run = |args: &[&str]| {
+        let output = run_process("opencode", args, std::path::Path::new(cwd), OPENCODE_PROBE_TIMEOUT)?;
+        if output.timed_out || output.exit_code != Some(0) {
+            return Err(format!("opencode {} failed", args.join(" ")));
+        }
+        Ok(output.stdout)
+    };
+    Ok(OpencodeCliProbe {
+        version: run(&["--version"])?,
+        paths: run(&["debug", "paths"])?,
+    })
+}
+
 pub(crate) fn resume_session_in_terminal_internal(
     provider: &str,
     session_id: &str,
@@ -247,8 +266,13 @@ pub(crate) fn resume_session_in_terminal_internal(
     tab_state: &HerdrTabState,
 ) -> Result<(), String> {
     let resume_cmd = resume_session_command(provider, session_id)?;
-    let launcher = load_settings_internal()
-        .ok()
+    let settings = load_settings_internal().ok();
+    if provider == OPENCODE_PROVIDER {
+        let opencode_root =
+            resolve_opencode_root(settings.as_ref().map(|settings| settings.opencode_root.as_str()))?;
+        verify_opencode_resume_source(&opencode_root, session_id, || probe_opencode_cli(cwd))?;
+    }
+    let launcher = settings
         .map(|settings| resolve_terminal_launcher(settings.terminal_launcher.as_deref()))
         .unwrap_or(crate::settings::TERMINAL_LAUNCHER_SHELL);
     let tab = launch_terminal(
@@ -266,7 +290,8 @@ pub(crate) fn resume_session_in_terminal_internal(
     Ok(())
 }
 
-#[tauri::command]
+// OpenCode V2 續接前需等待 CLI 探測（約 1–3 秒），不可在主執行緒阻塞其他 IPC 與視窗。
+#[tauri::command(async)]
 pub fn resume_session_in_terminal(
     provider: String,
     session_id: String,

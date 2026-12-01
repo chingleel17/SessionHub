@@ -83,7 +83,9 @@ export function SessionCard({
     ? `activity-badge activity-badge--${activityStatus.status}`
     : null;
   const supportsCommandCopy = supportsSessionCommandCopy(session.provider);
-  const supportsPlanEditing = session.provider !== "codex";
+  // plan 檔寫在 session 目錄內；唯讀來源不得在其資料目錄建立檔案。
+  const supportsPlanEditing = session.provider !== "codex" && !session.sourceReadOnly;
+  const readOnlyLabel = session.sourceReadOnly ? t("session.actions.readOnlySource") : null;
   const activityLabel = activityStatus
     ? activityStatus.status === "active"
       ? (t as (k: string) => string)(`dashboard.kanban.detail.${activityStatus.detail ?? "working"}`)
@@ -221,16 +223,18 @@ export function SessionCard({
 
         {session.isArchived ? (
           <IconButton
-            label={t("session.actions.unarchive")}
+            label={readOnlyLabel ?? t("session.actions.unarchive")}
             className="session-action-button"
+            disabled={session.sourceReadOnly}
             onClick={() => onUnarchive(session)}
           >
             <UnarchiveIcon size={16} />
           </IconButton>
         ) : (
           <IconButton
-            label={t("session.actions.archive")}
+            label={readOnlyLabel ?? t("session.actions.archive")}
             className="session-action-button"
+            disabled={session.sourceReadOnly}
             onClick={() => onArchive(session)}
           >
             <ArchiveIcon size={16} />
@@ -246,8 +250,9 @@ export function SessionCard({
         </IconButton>
 
         <IconButton
-          label={t("session.actions.delete")}
+          label={readOnlyLabel ?? t("session.actions.delete")}
           className="session-action-button"
+          disabled={session.sourceReadOnly}
           onClick={() => onDelete(session)}
           danger
         >

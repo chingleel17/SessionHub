@@ -1,4 +1,8 @@
-## ADDED Requirements
+## Purpose
+
+定義 SessionHub 對話卡片的操作，包括封存、批次清理、編輯標籤與備註，以及儲存後的回顯行為。
+
+## Requirements
 
 ### Requirement: 封存 session
 

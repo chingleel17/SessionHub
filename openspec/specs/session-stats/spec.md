@@ -1,4 +1,8 @@
-## ADDED Requirements
+## Purpose
+
+定義 SessionHub 如何從各來源取得對話統計，並呈現工具、互動及模型用量，以及統計結果的快取行為。
+
+## Requirements
 
 ### Requirement: 解析 events.jsonl 取得 Copilot session 統計
 

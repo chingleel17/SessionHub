@@ -92,6 +92,7 @@ pub(crate) fn parse_workspace_file(
         tags: meta.tags.clone(),
         has_plan,
         has_events,
+        source_read_only: false,
     };
 
     match fs::read_to_string(workspace_path) {
@@ -114,6 +115,7 @@ pub(crate) fn parse_workspace_file(
                 tags: meta.tags,
                 has_plan,
                 has_events,
+                source_read_only: false,
             },
             Err(_) => fallback_session(),
         },
@@ -451,6 +453,10 @@ pub(crate) fn read_plan_internal(session_dir: &str) -> Result<Option<String>, St
 }
 
 pub(crate) fn write_plan_internal(session_dir: &str, content: &str) -> Result<(), String> {
+    // V2 的 session_dir 位於 OpenCode 資料目錄內，來源唯讀，不建立 plan 檔。
+    if is_read_only_session_source(OPENCODE_PROVIDER, session_dir) {
+        return Err(super::opencode_v2::READ_ONLY_SOURCE_ERROR.to_string());
+    }
     let plan_path = PathBuf::from(session_dir).join("plan.md");
     fs::write(&plan_path, content)
         .map_err(|error| format!("failed to write plan file {}: {error}", plan_path.display()))?;

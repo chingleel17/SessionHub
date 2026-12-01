@@ -14,7 +14,8 @@ use crate::sessions::{
     delete_session_internal, directory_exists, extract_session_texts, find_session_by_cwd_internal,
     get_sessions_internal, open_terminal_internal, unarchive_session_internal,
 };
-use crate::settings::resolve_copilot_root;
+use crate::sessions::opencode_v2::ensure_session_source_writable;
+use crate::settings::{load_settings_internal, resolve_copilot_root, resolve_opencode_root};
 use crate::stats::{
     backfill_missing_stats_internal, get_session_stats_internal, index_usage_batch_internal,
 };
@@ -116,6 +117,7 @@ mod tests {
             tags: Vec::new(),
             has_plan: false,
             has_events: false,
+            source_read_only: false,
         };
         save_sessions_cache_to_db(connection, &["copilot".to_string()], &[session])
             .expect("save old cache");
@@ -452,14 +454,24 @@ pub async fn get_sessions_cached(
     .map_err(|error| format!("failed to join sessions cache task: {error}"))?
 }
 
+/// 寫入命令前的來源防護：以設定的 OpenCode 根目錄確認目標不是唯讀的 V2 對話
+fn ensure_writable_session(session_id: &str) -> Result<(), String> {
+    let opencode_root = load_settings_internal()
+        .ok()
+        .and_then(|settings| resolve_opencode_root(Some(&settings.opencode_root)).ok());
+    ensure_session_source_writable(opencode_root.as_deref(), session_id)
+}
+
 #[tauri::command]
 pub fn archive_session(root_dir: Option<String>, session_id: String) -> Result<(), String> {
+    ensure_writable_session(&session_id)?;
     let resolved_root = resolve_copilot_root(root_dir.as_deref())?;
     archive_session_internal(&resolved_root, &session_id)
 }
 
 #[tauri::command]
 pub fn unarchive_session(root_dir: Option<String>, session_id: String) -> Result<(), String> {
+    ensure_writable_session(&session_id)?;
     let resolved_root = resolve_copilot_root(root_dir.as_deref())?;
     unarchive_session_internal(&resolved_root, &session_id)
 }
@@ -470,6 +482,7 @@ pub fn delete_session(
     session_id: String,
     db: State<'_, DbState>,
 ) -> Result<(), String> {
+    ensure_writable_session(&session_id)?;
     let resolved_root = resolve_copilot_root(root_dir.as_deref())?;
     let conn = db
         .conn
