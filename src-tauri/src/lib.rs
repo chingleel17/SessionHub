@@ -561,6 +561,10 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            get_herdr_integration_status,
+            install_herdr_integration,
+            uninstall_herdr_integration,
+            switch_herdr_layout,
             get_sessions,
             get_sessions_cached,
             search_session_content,
@@ -2038,7 +2042,8 @@ mod tests {
                 &scan_cache,
                 &conn,
             )
-            .expect("scan copilot only").sessions;
+            .expect("scan copilot only")
+            .sessions;
             assert_eq!(copilot_only.len(), 1);
             assert_eq!(copilot_only[0].provider, COPILOT_PROVIDER);
 
@@ -2054,7 +2059,8 @@ mod tests {
                 &scan_cache,
                 &conn,
             )
-            .expect("scan opencode only").sessions;
+            .expect("scan opencode only")
+            .sessions;
             assert_eq!(opencode_only.len(), 1);
             assert_eq!(opencode_only[0].provider, OPENCODE_PROVIDER);
 
@@ -2073,7 +2079,8 @@ mod tests {
                 &scan_cache,
                 &conn,
             )
-            .expect("scan all providers").sessions;
+            .expect("scan all providers")
+            .sessions;
             assert_eq!(all_providers.len(), 2);
             assert!(all_providers
                 .iter()
@@ -2965,44 +2972,80 @@ mod tests {
     fn opencode_watcher_syncs_title_at_same_cursor_after_wal_recreation() {
         let root = unique_test_dir("opencode-wal-rename");
         fs::create_dir_all(&root).expect("create source");
-        create_opencode_db_sessions(&root, "project", "D:\\repo", &[("ses_test", "A", 1000, 5000, None)]);
+        create_opencode_db_sessions(
+            &root,
+            "project",
+            "D:\\repo",
+            &[("ses_test", "A", 1000, 5000, None)],
+        );
         let db = root.join("opencode.db");
         let wal = root.join("opencode.db-wal");
         assert!(!wal.exists());
         let connection = rusqlite::Connection::open_in_memory().expect("open metadata");
         init_db(&connection).expect("initialize metadata");
         let cache = ScanCache::default();
-        let scan = |force| get_sessions_internal(None, Some(root.to_string_lossy().into_owned()), None, None, None,
-            None, Some(vec![OPENCODE_PROVIDER.to_string()]), Some(force), &cache, &connection)
-            .expect("scan source").sessions;
+        let scan = |force| {
+            get_sessions_internal(
+                None,
+                Some(root.to_string_lossy().into_owned()),
+                None,
+                None,
+                None,
+                None,
+                Some(vec![OPENCODE_PROVIDER.to_string()]),
+                Some(force),
+                &cache,
+                &connection,
+            )
+            .expect("scan source")
+            .sessions
+        };
         assert_eq!(scan(false)[0].summary.as_deref(), Some("A"));
         let (tx, rx) = std::sync::mpsc::channel();
-        let watcher = crate::watcher::create_opencode_source_watcher(&root, move || { let _ = tx.send(()); }).expect("watch source");
+        let watcher = crate::watcher::create_opencode_source_watcher(&root, move || {
+            let _ = tx.send(());
+        })
+        .expect("watch source");
         let await_title = |expected| {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
             let mut observed = None;
             loop {
                 rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-                    .unwrap_or_else(|error| panic!("expected {expected}, last scanned title was {observed:?}: {error}"));
+                    .unwrap_or_else(|error| {
+                        panic!("expected {expected}, last scanned title was {observed:?}: {error}")
+                    });
                 let sessions = scan(false);
                 assert_eq!(sessions.len(), 1);
                 assert_eq!(sessions[0].id, "ses_test");
-                if sessions[0].summary.as_deref() == Some(expected) { break; }
+                if sessions[0].summary.as_deref() == Some(expected) {
+                    break;
+                }
                 observed = sessions[0].summary.clone();
             }
         };
         {
             let writer = rusqlite::Connection::open(&db).expect("open source");
-            writer.execute_batch("PRAGMA journal_mode=WAL; UPDATE session SET title='B';").expect("write B");
+            writer
+                .execute_batch("PRAGMA journal_mode=WAL; UPDATE session SET title='B';")
+                .expect("write B");
             assert!(wal.exists());
-            let _: (String, i64) = writer.query_row("SELECT title, time_updated FROM session", [], |row| Ok((row.get(0)?, row.get(1)?)))
-                .map(|row| { assert_eq!(row, ("B".to_string(), 5000)); row }).expect("read current title and cursor");
+            let _: (String, i64) = writer
+                .query_row("SELECT title, time_updated FROM session", [], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })
+                .map(|row| {
+                    assert_eq!(row, ("B".to_string(), 5000));
+                    row
+                })
+                .expect("read current title and cursor");
             await_title("B");
         }
         assert!(!wal.exists());
         {
             let writer = rusqlite::Connection::open(&db).expect("reopen source");
-            writer.execute_batch("UPDATE session SET title='B2'; UPDATE session SET title='C';").expect("rename twice");
+            writer
+                .execute_batch("UPDATE session SET title='B2'; UPDATE session SET title='C';")
+                .expect("rename twice");
             assert!(wal.exists());
             await_title("C");
         }
@@ -3034,34 +3077,63 @@ mod tests {
             get_sessions_internal(
                 Some(copilot.to_string_lossy().into_owned()),
                 Some(opencode.to_string_lossy().into_owned()),
-                None, None, None, None,
-                Some(vec![COPILOT_PROVIDER.to_string(), OPENCODE_PROVIDER.to_string()]),
+                None,
+                None,
+                None,
+                None,
+                Some(vec![
+                    COPILOT_PROVIDER.to_string(),
+                    OPENCODE_PROVIDER.to_string(),
+                ]),
                 Some(true),
                 &cache,
                 &connection,
-            ).expect("scan sources")
+            )
+            .expect("scan sources")
         };
         assert_eq!(scan().sessions.len(), 1);
-        let cursor = load_scan_state_from_db(&connection, OPENCODE_PROVIDER).expect("initial cursor");
+        let cursor =
+            load_scan_state_from_db(&connection, OPENCODE_PROVIDER).expect("initial cursor");
         assert_eq!(cursor.1, 5000);
         fs::rename(&db, &backup).expect("move database");
         fs::write(&db, b"invalid sqlite database").expect("simulate unreadable database");
-        fs::write(session.join("workspace.yaml"), "id: cp-new\nsummary: New Copilot session\n")
-            .expect("add Copilot session");
+        fs::write(
+            session.join("workspace.yaml"),
+            "id: cp-new\nsummary: New Copilot session\n",
+        )
+        .expect("add Copilot session");
         let partial = scan();
         assert!(partial.has_snapshot);
         assert_eq!(partial.failed_providers, [OPENCODE_PROVIDER]);
         assert!(partial.sessions.iter().any(|item| item.id == "cp-new"));
         assert!(partial.sessions.iter().any(|item| item.id == "ses_old"));
-        assert_eq!(load_scan_state_from_db(&connection, OPENCODE_PROVIDER).expect("retained cursor"), cursor);
-        assert_eq!(load_sessions_cache_from_db(&connection, Some(OPENCODE_PROVIDER)).expect("retained snapshot")[0].id, "ses_old");
+        assert_eq!(
+            load_scan_state_from_db(&connection, OPENCODE_PROVIDER).expect("retained cursor"),
+            cursor
+        );
+        assert_eq!(
+            load_sessions_cache_from_db(&connection, Some(OPENCODE_PROVIDER))
+                .expect("retained snapshot")[0]
+                .id,
+            "ses_old"
+        );
         fs::remove_file(&db).expect("remove invalid database");
         fs::rename(&backup, &db).expect("restore database");
-        rusqlite::Connection::open(&db).expect("open source").execute("DELETE FROM session", []).expect("empty source");
+        rusqlite::Connection::open(&db)
+            .expect("open source")
+            .execute("DELETE FROM session", [])
+            .expect("empty source");
         let recovered = scan();
         assert!(recovered.failed_providers.is_empty());
-        assert!(!recovered.sessions.iter().any(|item| item.provider == OPENCODE_PROVIDER));
-        assert!(load_sessions_cache_from_db(&connection, Some(OPENCODE_PROVIDER)).expect("empty snapshot").is_empty());
+        assert!(!recovered
+            .sessions
+            .iter()
+            .any(|item| item.provider == OPENCODE_PROVIDER));
+        assert!(
+            load_sessions_cache_from_db(&connection, Some(OPENCODE_PROVIDER))
+                .expect("empty snapshot")
+                .is_empty()
+        );
         fs::remove_dir_all(&root).expect("cleanup sources");
     }
 
@@ -3103,7 +3175,8 @@ mod tests {
                     &cache,
                     &connection,
                 )
-                .expect("scan sessions").sessions
+                .expect("scan sessions")
+                .sessions
             };
 
             let first = scan(&first_root);

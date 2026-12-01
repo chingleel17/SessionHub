@@ -556,6 +556,17 @@ export type ProviderIntegrationState =
     | "manual_required"
     | "error";
 
+export type HerdrIntegrationStatus = {
+    state: "notDetected" | "notInstalled" | "installed" | "needsUpdate";
+    herdrHome: string;
+    cliAvailable: boolean;
+};
+
+export type HerdrInstallResult = {
+    verified: "passed" | "failed" | "skipped";
+    message: string;
+};
+
 export type ProviderIntegrationStatus = {
     provider: string;
     status: ProviderIntegrationState;

@@ -102,7 +102,7 @@ jobs:
             這是 Dependabot 的相依套件更新 PR，CI 失敗了。請依下列步驟處理，並遵循專案根目錄的 AGENTS.md：
             1. 用 `gh run view <FAILED RUN ID> --log-failed` 讀取失敗原因。
             2. 只做讓 CI 通過所需的最小修改（例如配合新版 API 調整程式碼、同步 bun.lock / Cargo.lock），不要順便重構。
-            3. 在本機執行 CI 相同的檢查確認通過：`bun run lint`、`bun run build`、`cargo test`（於 src-tauri）。
+            3. 在本機執行 CI 相同的檢查確認通過：`bun run lint`、`bun run build`、`bun test`、`cargo test`（於 src-tauri）。
             4. 通過後 commit 並 push 回 BRANCH（commit 訊息使用繁體中文，不得使用 --no-verify）。
             5. 若遇到下列情況，請勿硬修：需要產品或架構層面的決策、升級會造成行為改變或破壞性變更、嘗試兩輪仍無法通過。
                此時改為：在 PR 留言說明原因與建議選項並 @chingleel17，加上 `needs-human` 標籤，然後結束。

@@ -1,52 +1,16 @@
 import { View, div, svg, PathBuilder } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { agents, keys, props, readTextFile, run, spaces, theme, watchFolder, window as appWindow } from "herdr";
+import { buildQuota, isSnapshotChange, PROVIDER_COLOR, QUOTA_STATE, toneOf, toForwardSlashes } from "./quota.js";
 
 /** 沒有檔案變動時的保險重讀間隔，用來及時判斷快照過期 */
 const FALLBACK_MS = 30_000;
 const RING_SIZE = 14;
 const RING_STROKE = 2;
 
-/** 與 SessionHub 的 providerOrder / providerLabel / QuotaOverlay 保持一致 */
-const PROVIDER_ORDER = ["claude", "opencode", "codex", "copilot", "antigravity"];
-const PROVIDER_ABBR = { claude: "CC", copilot: "CP", opencode: "OC", codex: "CX", antigravity: "AG" };
-const PROVIDER_COLOR = { claude: "#D97757", copilot: "#57ab5a", opencode: "#8957e5", codex: "#10a37f", antigravity: "#4285F4" };
 const TONE_COLOR = { ok: "#f59e0b", warn: "#f97316", danger: "#ef4444" };
 
-export const QUOTA_STATE = { NO_DATA: "no-data", STALE: "stale", OK: "ok" };
-
-const rank = (provider) => {
-  const index = PROVIDER_ORDER.indexOf(provider);
-  return index === -1 ? PROVIDER_ORDER.length : index;
-};
-
-export function toneOf(used) {
-  if (used >= 0.8) return "danger";
-  if (used >= 0.5) return "warn";
-  return "ok";
-}
-
-/** 將快照轉成狀態列要顯示的項目：每個平台取 windows[0] 的已用比例（與 overlay 精簡模式相同）。 */
-export function buildQuota(snapshot, now = Date.now()) {
-  if (snapshot?.version !== 1 || !Array.isArray(snapshot.quota)) return { state: QUOTA_STATE.NO_DATA, items: [] };
-  const age = now - Date.parse(snapshot.generatedAt);
-  if (!Number.isFinite(age) || !(snapshot.validitySecs > 0)) return { state: QUOTA_STATE.NO_DATA, items: [] };
-  if (age > snapshot.validitySecs * 1_000) return { state: QUOTA_STATE.STALE, items: [] };
-
-  const items = snapshot.quota
-    .filter((quota) => typeof quota?.provider === "string" && Number.isFinite(quota.windows?.[0]?.utilization))
-    .sort((a, b) => rank(a.provider) - rank(b.provider) || a.provider.localeCompare(b.provider))
-    .map(({ provider, windows }) => ({
-      provider,
-      abbr: PROVIDER_ABBR[provider] ?? provider.trim().slice(0, 2).toUpperCase(),
-      used: Math.min(1, Math.max(0, windows[0].utilization)),
-    }));
-  return { state: items.length ? QUOTA_STATE.OK : QUOTA_STATE.NO_DATA, items };
-}
-
 const sameQuota = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-/** watchFolder 在 Windows 回傳 \\?\C:\... 長路徑，比對前去掉前綴並統一斜線與大小寫 */
-const normalize = (path) => path.replaceAll("\\", "/").replace(/^\/\/\?\//, "").toLowerCase();
 
 /** 為 #rrggbb 加上透明度；其他格式原樣回傳 */
 const withAlpha = (color, alpha) => (/^#[0-9a-f]{6}$/i.test(color) ? `${color}${alpha}` : color);
@@ -89,11 +53,10 @@ export default class SessionHubStatus extends View {
   init(_props, cx) {
     // layout block 的 props 只能從 props() 取得（init 參數為 null）；
     // Herdr 的 readTextFile 在 Windows 讀不到反斜線路徑，統一換成正斜線。
-    const path = props()?.snapshotPath?.replaceAll("\\", "/");
-    if (!path) return;
+    const snapshotPath = props()?.snapshotPath;
+    if (!snapshotPath) return;
+    const path = toForwardSlashes(snapshotPath);
     const dir = path.slice(0, path.lastIndexOf("/"));
-    const target = normalize(path);
-    const root = normalize(dir);
 
     cx.spawn(async (task) => {
       for (;;) {
@@ -117,7 +80,7 @@ export default class SessionHubStatus extends View {
           const watch = watchFolder(dir);
           const changed = await Promise.race([watch, task.sleep(remaining).then(() => null)]);
           watch.cancel();
-          if (!changed || changed.some((item) => [target, root].includes(normalize(item)))) break;
+          if (!changed || changed.some((item) => isSnapshotChange(item, path, dir))) break;
         }
       }
     });

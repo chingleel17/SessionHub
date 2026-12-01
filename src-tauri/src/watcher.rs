@@ -9,9 +9,9 @@ use notify::{recommended_watcher, RecursiveMode, Watcher};
 use tauri::{Emitter, Manager};
 
 use crate::provider::{
-    build_copilot_watch_snapshot, emit_provider_refresh,
-    is_relevant_copilot_event, is_relevant_opencode_event, matched_bridge_providers,
-    process_provider_bridge_event, should_emit_copilot_refresh,
+    build_copilot_watch_snapshot, emit_provider_refresh, is_relevant_copilot_event,
+    is_relevant_opencode_event, matched_bridge_providers, process_provider_bridge_event,
+    should_emit_copilot_refresh,
 };
 use crate::settings::{
     provider_bridge_dir, resolve_claude_root, resolve_codex_root, resolve_copilot_root,
@@ -125,7 +125,9 @@ pub(crate) fn create_opencode_source_watcher(
             if !is_relevant_opencode_event(&event, &watch_root) {
                 return;
             }
-            let Ok(mut pending) = last_event.lock() else { return; };
+            let Ok(mut pending) = last_event.lock() else {
+                return;
+            };
             if pending.replace(Instant::now()).is_some() {
                 return;
             }
@@ -133,8 +135,12 @@ pub(crate) fn create_opencode_source_watcher(
             let on_refresh = Arc::clone(&on_refresh);
             thread::spawn(move || loop {
                 thread::sleep(Duration::from_millis(OPENCODE_DEBOUNCE_MS));
-                let Ok(mut pending) = le.lock() else { break; };
-                if pending.is_some_and(|ts| ts.elapsed() >= Duration::from_millis(OPENCODE_DEBOUNCE_MS)) {
+                let Ok(mut pending) = le.lock() else {
+                    break;
+                };
+                if pending
+                    .is_some_and(|ts| ts.elapsed() >= Duration::from_millis(OPENCODE_DEBOUNCE_MS))
+                {
                     *pending = None;
                     drop(pending);
                     on_refresh();

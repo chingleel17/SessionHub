@@ -42,7 +42,10 @@ fn summary_count(
 
 fn open_opencode_db(opencode_root: &Path) -> Result<Option<Connection>, String> {
     let db_path = opencode_db_path(opencode_root);
-    if !db_path.try_exists().map_err(|error| format!("failed to inspect {}: {error}", db_path.display()))? {
+    if !db_path
+        .try_exists()
+        .map_err(|error| format!("failed to inspect {}: {error}", db_path.display()))?
+    {
         return Ok(None);
     }
 
@@ -308,7 +311,12 @@ pub(crate) fn scan_opencode_sessions_internal(
     let project_dirs = match fs::read_dir(&session_storage) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(format!("failed to read {}: {error}", session_storage.display())),
+        Err(error) => {
+            return Err(format!(
+                "failed to read {}: {error}",
+                session_storage.display()
+            ))
+        }
     };
 
     for project_entry in project_dirs.flatten() {
@@ -390,7 +398,9 @@ fn scan_opencode_incremental_from_db_internal(
         return Ok(false);
     };
     // 同一份 SQLite 讀取快照，避免較早讀到的標題覆蓋較新的增量資料。
-    let connection = connection.transaction().map_err(|error| format!("failed to read OpenCode snapshot: {error}"))?;
+    let connection = connection
+        .transaction()
+        .map_err(|error| format!("failed to read OpenCode snapshot: {error}"))?;
     if !has_table(&connection, "session")? || !has_table(&connection, "project")? {
         return Ok(false);
     }
@@ -401,7 +411,11 @@ fn scan_opencode_incremental_from_db_internal(
         .map_err(|error| format!("failed to prepare OpenCode session ids: {error}"))?;
     let ids = ids_statement
         .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?, row.get::<_, String>(2)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<i64>>(1)?,
+                row.get::<_, String>(2)?,
+            ))
         })
         .map_err(|error| format!("failed to query OpenCode session ids: {error}"))?;
     for row in ids {
@@ -496,7 +510,9 @@ fn scan_opencode_incremental_from_db_internal(
 
     // 改名不一定會推進 time_updated；核對既有項目的來源標題。
     cache.sessions.retain_mut(|session| {
-        let Some(title) = current_titles.get(&session.id) else { return false; };
+        let Some(title) = current_titles.get(&session.id) else {
+            return false;
+        };
         if session.summary.as_deref() != Some(title) {
             session.summary = Some(title.clone());
         }
