@@ -1,4 +1,8 @@
-## ADDED Requirements
+## Purpose
+
+定義 SessionHub 如何增量掃描各 provider 的對話來源，以及何時重建掃描快取以維持清單與來源一致。
+
+## Requirements
 
 ### Requirement: Copilot session 增量掃描
 
@@ -18,18 +22,18 @@
 
 ### Requirement: OpenCode cursor-based 增量掃描
 
-系統 SHALL 以 cursor（最後掃描位置）進行 OpenCode session 增量掃描。
+系統 SHALL 對受支援的 OpenCode SQLite 來源執行增量清單掃描並對帳，不將 session 清單游標視為訊息或用量索引的游標。
 
 #### Scenario: OpenCode 增量掃描
 
-- **WHEN** OpenCode WAL 異動觸發掃描
-- **THEN** 系統從上次的 `last_cursor`（檔案位置或時間戳）起繼續掃描
-- **AND** 只處理 cursor 之後的新 session / message 記錄
+- **WHEN** OpenCode DB 或 WAL 異動觸發刷新
+- **THEN** 系統 SHALL 更新新增及異動的對話，移除已刪除或不再符合封存篩選的項目，並失效受影響的統計與用量快取
+- **AND** 同時間戳的更新 SHALL NOT 被略過
 
 #### Scenario: cursor 重置
 
-- **WHEN** last_cursor 為 0 或 OpenCode 根目錄結構有重大變更
-- **THEN** 系統執行完整重掃，並重設 cursor
+- **WHEN** 沒有有效游標、切換來源根目錄、格式變更，或資料庫被取代
+- **THEN** 系統 SHALL 依目前來源完整掃描並重建對應快取與游標，不混用舊來源結果
 
 ### Requirement: ScanCache 記憶體結構
 

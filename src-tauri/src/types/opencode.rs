@@ -1,4 +1,21 @@
+use std::path::Path;
+
 use serde::Deserialize;
+
+use super::OPENCODE_PROVIDER;
+
+/// OpenCode V2 session 的 `session_dir` 路徑段：`<root>/storage/session_v2/<id>`
+pub(crate) const OPENCODE_V2_SESSION_SEGMENT: &str = "session_v2";
+
+/// 來源資料是否唯讀（目前為 OpenCode V2）；由持久化的 `session_dir` 判定，快取載入時亦適用。
+pub(crate) fn is_read_only_session_source(provider: &str, session_dir: &str) -> bool {
+    provider == OPENCODE_PROVIDER
+        && Path::new(session_dir)
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+            == Some(OPENCODE_V2_SESSION_SEGMENT)
+}
 
 // ── OpenCode JSON 儲存格式（session/*.json / project/*.json）────────────────
 

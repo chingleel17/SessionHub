@@ -6,6 +6,7 @@ use rusqlite::Connection;
 use crate::db::{
     replace_usage_sessions_batch, update_usage_ingestion_status, usage_ingestion_state,
 };
+use crate::sessions::opencode_v2::{open_opencode_v2, v2_messages_fingerprint, v2_session_location};
 use crate::types::{AnalyticsCoverageStatus, SessionInfo, UsageIngestionStateRecord};
 
 use super::{
@@ -276,6 +277,13 @@ fn usage_source_fingerprint(provider: &str, session_path: &Path) -> Option<Strin
         "copilot" => session_path.join("events.jsonl"),
         "claude" => session_path.to_path_buf(),
         "opencode" => {
+            // V2 寫入可能只進 WAL，資料庫檔案時間不一定改變；改用該 session 的訊息狀態。
+            if let Some((opencode_root, session_id)) = v2_session_location(session_path) {
+                let connection = open_opencode_v2(&opencode_root).ok()?;
+                let (max_updated_ms, count) =
+                    v2_messages_fingerprint(&connection, &session_id).ok()?;
+                return Some(format!("v2:{max_updated_ms}:{count}"));
+            }
             let storage_root = session_path.parent()?.parent()?;
             let database = storage_root.parent()?.join("opencode.db");
             if database.exists() {
@@ -308,7 +316,35 @@ mod tests {
     use crate::db::init_db;
     use crate::types::SessionInfo;
 
-    use super::{index_usage_batch_internal, MAX_USAGE_SESSIONS_PER_BATCH};
+    use super::{index_usage_batch_internal, usage_source_fingerprint, MAX_USAGE_SESSIONS_PER_BATCH};
+
+    #[test]
+    fn opencode_v2_usage_fingerprint_follows_session_messages_not_db_file() {
+        use crate::sessions::opencode_v2::tests::{create_v2_fixture, unique_root, TEXT_SESSION, TOOL_SESSION};
+        use crate::sessions::opencode_v2::v2_session_dir;
+
+        let root = unique_root("usage-fingerprint");
+        let writer = create_v2_fixture(&root);
+        writer.execute_batch("PRAGMA journal_mode=WAL;").expect("enable WAL");
+        let text = v2_session_dir(&root, TEXT_SESSION);
+        let tool = v2_session_dir(&root, TOOL_SESSION);
+        let text_before = usage_source_fingerprint("opencode", &text).expect("text fingerprint");
+        let tool_before = usage_source_fingerprint("opencode", &tool).expect("tool fingerprint");
+
+        writer
+            .execute(
+                "UPDATE session_message SET time_updated = time_updated + 1 WHERE session_id = ?1",
+                [TEXT_SESSION],
+            )
+            .expect("update text session through WAL");
+        assert_ne!(usage_source_fingerprint("opencode", &text).expect("changed"), text_before);
+        assert_eq!(usage_source_fingerprint("opencode", &tool).expect("unchanged"), tool_before);
+
+        drop(writer);
+        fs::remove_file(root.join("opencode.db")).expect("remove db");
+        assert!(usage_source_fingerprint("opencode", &text).is_none());
+        fs::remove_dir_all(&root).ok();
+    }
 
     fn temp_dir() -> PathBuf {
         let suffix = SystemTime::now()
@@ -339,6 +375,7 @@ mod tests {
             tags: Vec::new(),
             has_plan: false,
             has_events: true,
+            source_read_only: false,
         }
     }
 

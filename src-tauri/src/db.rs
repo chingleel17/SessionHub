@@ -1938,6 +1938,7 @@ pub(crate) fn load_sessions_cache_from_db(
         });
 
         sessions.push(SessionInfo {
+            source_read_only: is_read_only_session_source(&row.provider, &row.session_dir),
             id: row.session_id,
             provider: row.provider,
             cwd: row.cwd,
@@ -2352,6 +2353,7 @@ mod tests {
             tags: vec!["stale".to_string()],
             has_plan: false,
             has_events: true,
+            source_read_only: false,
         }
     }
 

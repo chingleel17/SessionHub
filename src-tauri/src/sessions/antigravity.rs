@@ -354,6 +354,7 @@ fn parse_conversation(
         tags: meta.tags,
         has_plan: false,
         has_events: transcript.has_events,
+        source_read_only: false,
     }
 }
 

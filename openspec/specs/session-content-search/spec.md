@@ -1,4 +1,8 @@
-## ADDED Requirements
+## Purpose
+
+定義 SessionHub 如何跨 provider 搜尋對話文字，以及搜尋結果如何與既有清單篩選和狀態顯示整合。
+
+## Requirements
 
 ### Requirement: 跨 provider 對話內容搜尋指令
 
@@ -86,3 +90,17 @@
 - **WHEN** `search_session_content` 回傳錯誤
 - **THEN** 前端 SHALL 透過 showToast 顯示錯誤訊息
 - **AND** 列表 SHALL 退回為僅套用同步篩選條件的結果
+
+### Requirement: 搜尋 OpenCode V2 對話文字
+
+系統 SHALL 從 V2 的本機持久化對話資料搜尋使用者與助理的對話文字，並沿用既有的逐字稿不落地規則。
+
+#### Scenario: V2 對話沒有舊 JSON 或獨立片段
+
+- **WHEN** 搜尋詞只存在於 V2 持久化的使用者或助理訊息內，且沒有舊 JSON 或獨立訊息片段
+- **THEN** 系統 SHALL 回傳該 session ID
+
+#### Scenario: 搜尋詞只出現在非對話資料
+
+- **WHEN** 搜尋詞只存在於工具輸入、工具輸出或內部推理資料
+- **THEN** 系統 SHALL NOT 因此回傳該 session ID

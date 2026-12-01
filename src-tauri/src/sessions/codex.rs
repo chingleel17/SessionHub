@@ -109,6 +109,7 @@ fn parse_codex_session_file(session_path: &Path, meta: SessionMeta) -> SessionIn
                 tags: meta.tags,
                 has_plan: false,
                 has_events: false,
+                source_read_only: false,
             };
         }
     };
@@ -187,6 +188,7 @@ fn parse_codex_session_file(session_path: &Path, meta: SessionMeta) -> SessionIn
         tags: meta.tags,
         has_plan: false,
         has_events,
+        source_read_only: false,
     }
 }
 

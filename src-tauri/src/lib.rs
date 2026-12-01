@@ -1605,6 +1605,7 @@ mod tests {
             tags: Vec::new(),
             has_plan: false,
             has_events: false,
+            source_read_only: false,
         });
 
         with_appdata(&appdata_dir, || {
@@ -1651,6 +1652,7 @@ mod tests {
             tags: Vec::new(),
             has_plan: false,
             has_events: false,
+            source_read_only: false,
         });
         // 塞入 archived session（is_archived=true）
         cache.sessions.push(SessionInfo {
@@ -1671,6 +1673,7 @@ mod tests {
             tags: Vec::new(),
             has_plan: false,
             has_events: false,
+            source_read_only: false,
         });
 
         with_appdata(&appdata_dir, || {
@@ -3545,6 +3548,9 @@ mod tests {
         assert!(content.contains("\"session.updated\""));
         assert!(content.contains("\"session.renamed\""));
         assert!(content.contains("\"session.execution.failed\""));
+        // 2.3.2 以 execution 生命週期回報活動狀態（隔離環境實測）
+        assert!(content.contains("case \"session.execution.started\""));
+        assert!(content.contains("case \"session.execution.succeeded\""));
         assert!(content.contains("case \"session.status\""));
         assert!(content.contains("event.type === \"session.status\""));
         assert!(content.contains("\"session.idle\""));
@@ -3805,6 +3811,7 @@ mod tests {
                     tags: Vec::new(),
                     has_plan: true,
                     has_events: true,
+                    source_read_only: false,
                 },
                 SessionInfo {
                     id: "ses-bbb".to_string(),
@@ -3824,6 +3831,7 @@ mod tests {
                     tags: Vec::new(),
                     has_plan: false,
                     has_events: false,
+                    source_read_only: false,
                 },
             ];
 

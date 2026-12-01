@@ -24,6 +24,7 @@ pub mod copilot;
 pub mod git;
 pub mod herdr;
 pub mod opencode;
+pub mod opencode_v2;
 pub mod terminal;
 
 pub(crate) use antigravity::*;
