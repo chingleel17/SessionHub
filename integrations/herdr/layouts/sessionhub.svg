@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="300" viewBox="0 0 480 300" role="img" aria-labelledby="title">
+  <title id="title">Herdr workspace with SessionHub quota status</title>
+  <rect x="1" y="1" width="478" height="298" rx="16" fill="#111418" stroke="#363d46"/>
+  <path d="M1 36h478M126 36v230M1 266h478" stroke="#363d46"/>
+  <g fill="#68727e">
+    <circle cx="20" cy="19" r="3"/><circle cx="31" cy="19" r="3"/><circle cx="42" cy="19" r="3"/>
+    <rect x="18" y="62" width="72" height="6" rx="3"/><rect x="18" y="119" width="62" height="6" rx="3"/>
+    <rect x="154" y="65" width="83" height="6" rx="3"/><rect x="316" y="65" width="71" height="6" rx="3"/>
+  </g>
+  <g fill="#242a32">
+    <rect x="12" y="80" width="102" height="27" rx="6"/>
+    <rect x="144" y="84" width="152" height="152" rx="8"/>
+    <rect x="308" y="84" width="152" height="152" rx="8"/>
+  </g>
+  <g stroke="#4d5865" stroke-width="4" stroke-linecap="round">
+    <path d="M158 105h65m-65 14h106m-106 14h83m81-28h98m-98 14h69m-69 14h111"/>
+  </g>
+  <g font-family="sans-serif" font-size="10">
+    <text x="17" y="286" fill="#a5afbb">SessionHub</text>
+    <text x="268" y="286" fill="#e5a38c">CC</text><text x="295" y="286" fill="#fbbf24">34%</text>
+    <text x="325" y="286" fill="#8de4bb">CX</text><text x="352" y="286" fill="#fb923c">58%</text>
+    <text x="382" y="286" fill="#c3aeff">OC</text><text x="409" y="286" fill="#f87171">82%</text>
+  </g>
+  <g fill="none" stroke-width="2">
+    <circle cx="287" cy="282" r="4" stroke="#fbbf24"/><circle cx="344" cy="282" r="4" stroke="#fb923c"/><circle cx="401" cy="282" r="4" stroke="#f87171"/>
+  </g>
+</svg>

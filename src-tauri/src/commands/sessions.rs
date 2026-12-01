@@ -10,9 +10,9 @@ use crate::db::{
     upsert_session_meta_internal, DbState,
 };
 use crate::sessions::{
-    apply_session_project_path_remaps, archive_session_internal, delete_empty_sessions_internal, delete_session_internal,
-    directory_exists, extract_session_texts, find_session_by_cwd_internal, get_sessions_internal,
-    open_terminal_internal, unarchive_session_internal,
+    apply_session_project_path_remaps, archive_session_internal, delete_empty_sessions_internal,
+    delete_session_internal, directory_exists, extract_session_texts, find_session_by_cwd_internal,
+    get_sessions_internal, open_terminal_internal, unarchive_session_internal,
 };
 use crate::settings::resolve_copilot_root;
 use crate::stats::{
@@ -90,7 +90,9 @@ mod tests {
 
     use rusqlite::Connection;
 
-    use super::{get_sessions_cached_internal, search_session_content_internal, SessionSearchTarget};
+    use super::{
+        get_sessions_cached_internal, search_session_content_internal, SessionSearchTarget,
+    };
     use crate::db::{init_db, save_sessions_cache_to_db, upsert_path_remap};
     use crate::types::SessionInfo;
 
@@ -124,7 +126,10 @@ mod tests {
         let connection = Connection::open_in_memory().expect("open database");
         let root = unique_test_dir("remap-no-git");
         let old_path = root.join("old-project").to_string_lossy().to_string();
-        let new_path = root.join("knowledge-academy-docs").to_string_lossy().to_string();
+        let new_path = root
+            .join("knowledge-academy-docs")
+            .to_string_lossy()
+            .to_string();
         seed_old_project_cache(&connection, &old_path);
         upsert_path_remap(&connection, &old_path, &new_path).expect("save remap");
 
@@ -150,16 +155,25 @@ mod tests {
                 .args(args)
                 .output()
                 .expect("run git");
-            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
         };
         git(&["init"]);
-        git(&["config", "remote.origin.url", "https://example.com/team/docs.git"]);
+        git(&[
+            "config",
+            "remote.origin.url",
+            "https://example.com/team/docs.git",
+        ]);
         let old_path = root.join("old-project").to_string_lossy().to_string();
         let new_path = target.to_string_lossy().to_string();
         seed_old_project_cache(&connection, &old_path);
         upsert_path_remap(&connection, &old_path, &new_path).expect("save remap");
 
-        let mut sessions = get_sessions_cached_internal(&connection, None, None).expect("read cache");
+        let mut sessions =
+            get_sessions_cached_internal(&connection, None, None).expect("read cache");
         assert_eq!(sessions[0].cwd.as_deref(), Some(new_path.as_str()));
         // 首次啟動只套用已存路徑，尚未掃描時以新目錄名稱作為顯示備援。
         assert_eq!(sessions[0].repo_name, None);
@@ -170,8 +184,13 @@ mod tests {
         // 下一次啟動直接沿用已解析的名稱，即使 Git 已改名也不得同步呼叫 Git。
         save_sessions_cache_to_db(&connection, &["copilot".to_string()], &sessions)
             .expect("persist resolved cache");
-        git(&["config", "remote.origin.url", "https://example.com/team/renamed-docs.git"]);
-        let refreshed = get_sessions_cached_internal(&connection, None, None).expect("read cache again");
+        git(&[
+            "config",
+            "remote.origin.url",
+            "https://example.com/team/renamed-docs.git",
+        ]);
+        let refreshed =
+            get_sessions_cached_internal(&connection, None, None).expect("read cache again");
         assert_eq!(refreshed[0].repo_name.as_deref(), Some("docs"));
         fs::remove_dir_all(root).expect("clean up repository");
     }
@@ -181,7 +200,9 @@ mod tests {
         use std::collections::HashMap;
         use std::time::Instant;
 
-        use crate::db::{load_scan_state_from_db, load_session_mtimes_from_db, persist_provider_scan_state};
+        use crate::db::{
+            load_scan_state_from_db, load_session_mtimes_from_db, persist_provider_scan_state,
+        };
         use crate::types::ProviderCache;
 
         let connection = Connection::open_in_memory().expect("open database");
@@ -200,10 +221,19 @@ mod tests {
             last_cursor: 123,
         };
         persist_provider_scan_state(&connection, "copilot", &cache).expect("save scan progress");
-        let sessions = get_sessions_cached_internal(&connection, None, None).expect("cold start cache");
+        let sessions =
+            get_sessions_cached_internal(&connection, None, None).expect("cold start cache");
         assert_eq!(sessions[0].repo_name.as_deref(), Some("docs"));
-        assert_eq!(load_scan_state_from_db(&connection, "copilot").expect("scan state").1, 123);
-        assert_eq!(load_session_mtimes_from_db(&connection, "copilot").expect("mtimes")["renamed-project"], 42);
+        assert_eq!(
+            load_scan_state_from_db(&connection, "copilot")
+                .expect("scan state")
+                .1,
+            123
+        );
+        assert_eq!(
+            load_session_mtimes_from_db(&connection, "copilot").expect("mtimes")["renamed-project"],
+            42
+        );
     }
 
     fn unique_test_dir(name: &str) -> PathBuf {
@@ -362,9 +392,16 @@ pub async fn get_sessions(
     .await
     .map_err(|error| format!("failed to join sessions scan task: {error}"))??;
 
-    let sessions_for_indexing = sessions.sessions.iter()
-        .filter(|session| !sessions.failed_providers.contains(&session.provider.as_str()))
-        .cloned().collect::<Vec<_>>();
+    let sessions_for_indexing = sessions
+        .sessions
+        .iter()
+        .filter(|session| {
+            !sessions
+                .failed_providers
+                .contains(&session.provider.as_str())
+        })
+        .cloned()
+        .collect::<Vec<_>>();
     let app_handle = app_handle.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let connection = match open_db_connection() {
@@ -489,9 +526,7 @@ pub async fn get_session_activity_statuses(
 }
 
 #[tauri::command]
-pub async fn get_session_stats(
-    session_dir: String,
-) -> Result<SessionStats, String> {
+pub async fn get_session_stats(session_dir: String) -> Result<SessionStats, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let conn = open_db_connection()?;
         get_session_stats_internal(&conn, &session_dir)

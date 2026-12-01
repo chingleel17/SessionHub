@@ -3,6 +3,7 @@ import { useI18n } from "../i18n/I18nProvider";
 import { useTheme } from "../theme/ThemeProvider";
 import type {
   AppSettings,
+  HerdrIntegrationStatus,
   ResetCreditAutomationStatus,
   ProviderIntegrationState,
   ProviderIntegrationStatus,
@@ -35,6 +36,10 @@ type Props = {
   onOpenProviderPath: (integration: ProviderIntegrationStatus) => void;
   onEditProviderPath: (integration: ProviderIntegrationStatus) => void;
   pendingProviderAction: string | null;
+  herdrIntegration?: HerdrIntegrationStatus;
+  herdrStatusError: boolean;
+  herdrActionPending: boolean;
+  onHerdrAction: (action: "install" | "uninstall" | "switch") => void;
   onOpenEventMonitor: () => void;
   jqAvailable?: boolean | null;
   onRefreshQuota?: (provider?: string) => void;
@@ -180,6 +185,10 @@ export function SettingsView({
   onOpenProviderPath,
   onEditProviderPath,
   pendingProviderAction,
+  herdrIntegration,
+  herdrStatusError,
+  herdrActionPending,
+  onHerdrAction,
   onOpenEventMonitor,
   jqAvailable,
   onRefreshQuota,
@@ -189,6 +198,11 @@ export function SettingsView({
   const { t, locale, setLocale } = useI18n();
   const { theme, setTheme } = useTheme();
   const [expandedProviders, setExpandedProviders] = useState<Record<string, boolean>>({});
+  const herdrState = herdrIntegration?.state;
+  const herdrInstalled = herdrState === "installed" || herdrState === "needsUpdate";
+  const herdrChipClass = getProviderStatusChipClass(
+    herdrState === "installed" ? "installed" : herdrState === "needsUpdate" ? "outdated" : "missing",
+  );
   const toggleProviderExpanded = (provider: string, currentlyExpanded: boolean) => {
     setExpandedProviders((prev) => ({ ...prev, [provider]: !currentlyExpanded }));
   };
@@ -772,6 +786,46 @@ export function SettingsView({
             })}
           </div>
         )}
+      </article>
+
+      <article className="info-card">
+        <div className="section-heading">
+          <h3>{t("settings.herdr.title")}</h3>
+        </div>
+        <div className="provider-integration-card" aria-busy={herdrActionPending}>
+          <div className="provider-integration-header">
+            <div className="provider-integration-badges" role="status">
+              <span className={`session-chip ${herdrChipClass}`}>
+                {t(herdrStatusError ? "settings.herdr.statusError" :
+                  herdrState ? `settings.herdr.state.${herdrState}` : "settings.herdr.loading")}
+              </span>
+            </div>
+            {herdrState && herdrState !== "notDetected" && !herdrStatusError ? (
+              <div className="provider-integration-actions">
+                {herdrState !== "installed" ? (
+                  <Button variant="primary" disabled={herdrActionPending} onClick={() => onHerdrAction("install")}>
+                    {t(herdrState === "needsUpdate" ? "settings.herdr.update" : "settings.herdr.install")}
+                  </Button>
+                ) : null}
+                {herdrInstalled ? (
+                  <>
+                    <Button disabled={herdrActionPending || !herdrIntegration?.cliAvailable}
+                      title={herdrIntegration?.cliAvailable ? undefined : t("settings.herdr.cliMissing")}
+                      onClick={() => onHerdrAction("switch")}>
+                      {t("settings.herdr.switch")}
+                    </Button>
+                    <Button disabled={herdrActionPending} onClick={() => onHerdrAction("uninstall")}>
+                      {t("settings.herdr.remove")}
+                    </Button>
+                  </>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+          {herdrState === "needsUpdate" ? (
+            <p className="settings-field-desc">{t("settings.herdr.updateHint")}</p>
+          ) : null}
+        </div>
       </article>
 
       <article className="info-card">

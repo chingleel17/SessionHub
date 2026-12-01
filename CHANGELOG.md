@@ -27,7 +27,7 @@
 - 檢視器與側邊欄專案列表改用自訂右鍵選單（複製、全選、複製路徑、以預設程式開啟、釘選、開啟專案目錄等）
 - Agents 支援子專案技能探索與手動刷新快取
 - MCP 新增 server 時可選擇目標平台，支援 OpenCode v1／v2、JSONC 與 Copilot 專案設定路徑
-- herdr 狀態列 mod 與安裝腳本（`scripts/install-herdr-status.mjs`），於 herdr 狀態列顯示 SessionHub 額度、agent 數量與待介入提示
+- Herdr 狀態列 mod 與安裝腳本，於 Herdr 狀態列顯示 SessionHub 額度、agent 數量與待介入提示
 - 相容 OpenCode 2.0 plugin 格式與事件
 
 ### 調整

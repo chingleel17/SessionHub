@@ -108,7 +108,10 @@ mod tests {
 
     #[test]
     fn default_timeout_is_finite() {
-        assert_eq!(agent().config().timeouts().global, Some(DEFAULT_REQUEST_TIMEOUT));
+        assert_eq!(
+            agent().config().timeouts().global,
+            Some(DEFAULT_REQUEST_TIMEOUT)
+        );
     }
 
     #[test]
@@ -120,10 +123,14 @@ mod tests {
         let url = format!("http://{}/", listener.local_addr().unwrap());
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
             let mut request = [0; 4096];
             let _ = stream.read(&mut request);
-            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n").unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n")
+                .unwrap();
             std::thread::sleep(Duration::from_millis(300));
         });
         let mut response = get(&url, Some(Duration::from_millis(100))).call().unwrap();

@@ -8,7 +8,8 @@ use rusqlite::Connection;
 use crate::db::{
     apply_session_metadata, cleanup_usage_for_missing_sessions, instant_from_unix_secs,
     list_path_remaps, load_scan_state_from_db, load_session_mtimes_from_db,
-    load_sessions_cache_from_db, persist_provider_scan_state, remap_path, save_sessions_cache_to_db,
+    load_sessions_cache_from_db, persist_provider_scan_state, remap_path,
+    save_sessions_cache_to_db,
 };
 use crate::settings::{
     resolve_antigravity_root, resolve_claude_root, resolve_codex_root, resolve_copilot_root,
@@ -156,55 +157,61 @@ pub(crate) fn get_sessions_internal(
                 .unwrap_or(true);
 
         let result = (|| -> Result<(), String> {
-        let resolved_copilot = resolved_copilot?;
-        if should_full_scan(&copilot_guard, copilot_force_full) {
-            let mut sessions =
-                scan_session_dir(&resolved_copilot.join("session-state"), false, &connection)?;
-            if show_archived {
-                sessions.extend(scan_session_dir(
-                    &resolved_copilot.join("session-state-archive"),
-                    true,
-                    &connection,
-                )?);
-            }
+            let resolved_copilot = resolved_copilot?;
+            if should_full_scan(&copilot_guard, copilot_force_full) {
+                let mut sessions =
+                    scan_session_dir(&resolved_copilot.join("session-state"), false, &connection)?;
+                if show_archived {
+                    sessions.extend(scan_session_dir(
+                        &resolved_copilot.join("session-state-archive"),
+                        true,
+                        &connection,
+                    )?);
+                }
 
-            let mut mtimes = HashMap::new();
-            for session in &sessions {
-                let dir = PathBuf::from(&session.session_dir);
-                mtimes.insert(session.id.clone(), dir_mtime_secs(&dir));
-            }
+                let mut mtimes = HashMap::new();
+                for session in &sessions {
+                    let dir = PathBuf::from(&session.session_dir);
+                    mtimes.insert(session.id.clone(), dir_mtime_secs(&dir));
+                }
 
-            *copilot_guard = Some(ProviderCache {
-                sessions: sessions.clone(),
-                session_mtimes: mtimes,
-                last_full_scan_at: Instant::now(),
-                last_cursor: 0,
-            });
-
-        } else {
-            let mut cache = copilot_guard.as_ref().expect("cache is initialized").clone();
-            scan_copilot_incremental_internal(
-                &resolved_copilot.join("session-state"),
-                false,
-                &connection,
-                &mut cache,
-            )?;
-            if show_archived {
+                *copilot_guard = Some(ProviderCache {
+                    sessions: sessions.clone(),
+                    session_mtimes: mtimes,
+                    last_full_scan_at: Instant::now(),
+                    last_cursor: 0,
+                });
+            } else {
+                let mut cache = copilot_guard
+                    .as_ref()
+                    .expect("cache is initialized")
+                    .clone();
                 scan_copilot_incremental_internal(
-                    &resolved_copilot.join("session-state-archive"),
-                    true,
+                    &resolved_copilot.join("session-state"),
+                    false,
                     &connection,
                     &mut cache,
                 )?;
+                if show_archived {
+                    scan_copilot_incremental_internal(
+                        &resolved_copilot.join("session-state-archive"),
+                        true,
+                        &connection,
+                        &mut cache,
+                    )?;
+                }
+                *copilot_guard = Some(cache);
             }
-            *copilot_guard = Some(cache);
-        }
-        Ok(())
+            Ok(())
         })();
         if result.is_err() {
             failed.push(COPILOT_PROVIDER);
         }
-        all_sessions.extend(copilot_guard.iter().flat_map(|cache| cache.sessions.iter().cloned()));
+        all_sessions.extend(
+            copilot_guard
+                .iter()
+                .flat_map(|cache| cache.sessions.iter().cloned()),
+        );
     }
 
     // ── OpenCode provider ─────────────────────────────────────────────────────
@@ -241,7 +248,8 @@ pub(crate) fn get_sessions_internal(
 
             if should_full_scan(&oc_guard, opencode_force_full) {
                 match scan_opencode_sessions_internal(oc_root, show_archived, connection)
-                    .and_then(|sessions| Ok((sessions, get_opencode_max_cursor(oc_root)?))) {
+                    .and_then(|sessions| Ok((sessions, get_opencode_max_cursor(oc_root)?)))
+                {
                     Ok((sessions, max_cursor)) => {
                         *oc_guard = Some(ProviderCache {
                             sessions: sessions.clone(),
@@ -254,22 +262,32 @@ pub(crate) fn get_sessions_internal(
                     Err(error) => {
                         eprintln!("opencode provider error: {error}");
                         failed.push(OPENCODE_PROVIDER);
-                        all_sessions.extend(oc_guard.iter().flat_map(|cache| cache.sessions.iter().cloned()));
+                        all_sessions.extend(
+                            oc_guard
+                                .iter()
+                                .flat_map(|cache| cache.sessions.iter().cloned()),
+                        );
                     }
                 }
             } else {
                 let mut cache = oc_guard.as_ref().expect("cache is initialized").clone();
-                if let Err(e) =
-                    scan_opencode_incremental_internal(oc_root, show_archived, connection, &mut cache)
-                {
+                if let Err(e) = scan_opencode_incremental_internal(
+                    oc_root,
+                    show_archived,
+                    connection,
+                    &mut cache,
+                ) {
                     eprintln!("opencode incremental scan error: {e}");
                     failed.push(OPENCODE_PROVIDER);
                 } else {
                     *oc_guard = Some(cache);
                 }
-                all_sessions.extend(oc_guard.iter().flat_map(|cache| cache.sessions.iter().cloned()));
+                all_sessions.extend(
+                    oc_guard
+                        .iter()
+                        .flat_map(|cache| cache.sessions.iter().cloned()),
+                );
             }
-
         }
     }
 
@@ -317,22 +335,32 @@ pub(crate) fn get_sessions_internal(
                     Err(error) => {
                         eprintln!("codex provider error: {error}");
                         failed.push(CODEX_PROVIDER);
-                        all_sessions.extend(codex_guard.iter().flat_map(|cache| cache.sessions.iter().cloned()));
+                        all_sessions.extend(
+                            codex_guard
+                                .iter()
+                                .flat_map(|cache| cache.sessions.iter().cloned()),
+                        );
                     }
                 }
             } else {
                 let mut cache = codex_guard.as_ref().expect("cache is initialized").clone();
-                if let Err(error) =
-                    scan_codex_incremental_internal(codex_root, show_archived, connection, &mut cache)
-                {
+                if let Err(error) = scan_codex_incremental_internal(
+                    codex_root,
+                    show_archived,
+                    connection,
+                    &mut cache,
+                ) {
                     eprintln!("codex incremental scan error: {error}");
                     failed.push(CODEX_PROVIDER);
                 } else {
                     *codex_guard = Some(cache);
                 }
-                all_sessions.extend(codex_guard.iter().flat_map(|cache| cache.sessions.iter().cloned()));
+                all_sessions.extend(
+                    codex_guard
+                        .iter()
+                        .flat_map(|cache| cache.sessions.iter().cloned()),
+                );
             }
-
         }
     }
 
@@ -380,22 +408,32 @@ pub(crate) fn get_sessions_internal(
                     Err(error) => {
                         eprintln!("claude provider error: {error}");
                         failed.push(CLAUDE_PROVIDER);
-                        all_sessions.extend(claude_guard.iter().flat_map(|cache| cache.sessions.iter().cloned()));
+                        all_sessions.extend(
+                            claude_guard
+                                .iter()
+                                .flat_map(|cache| cache.sessions.iter().cloned()),
+                        );
                     }
                 }
             } else {
                 let mut cache = claude_guard.as_ref().expect("cache is initialized").clone();
-                if let Err(error) =
-                    scan_claude_incremental_internal(claude_root, show_archived, connection, &mut cache)
-                {
+                if let Err(error) = scan_claude_incremental_internal(
+                    claude_root,
+                    show_archived,
+                    connection,
+                    &mut cache,
+                ) {
                     eprintln!("claude incremental scan error: {error}");
                     failed.push(CLAUDE_PROVIDER);
                 } else {
                     *claude_guard = Some(cache);
                 }
-                all_sessions.extend(claude_guard.iter().flat_map(|cache| cache.sessions.iter().cloned()));
+                all_sessions.extend(
+                    claude_guard
+                        .iter()
+                        .flat_map(|cache| cache.sessions.iter().cloned()),
+                );
             }
-
         }
     }
 
@@ -447,11 +485,18 @@ pub(crate) fn get_sessions_internal(
                     Err(error) => {
                         eprintln!("antigravity provider error: {error}");
                         failed.push(ANTIGRAVITY_PROVIDER);
-                        all_sessions.extend(antigravity_guard.iter().flat_map(|cache| cache.sessions.iter().cloned()));
+                        all_sessions.extend(
+                            antigravity_guard
+                                .iter()
+                                .flat_map(|cache| cache.sessions.iter().cloned()),
+                        );
                     }
                 }
             } else {
-                let mut cache = antigravity_guard.as_ref().expect("cache is initialized").clone();
+                let mut cache = antigravity_guard
+                    .as_ref()
+                    .expect("cache is initialized")
+                    .clone();
                 if let Err(error) = scan_antigravity_incremental_internal(
                     antigravity_root,
                     show_archived,
@@ -463,9 +508,12 @@ pub(crate) fn get_sessions_internal(
                 } else {
                     *antigravity_guard = Some(cache);
                 }
-                all_sessions.extend(antigravity_guard.iter().flat_map(|cache| cache.sessions.iter().cloned()));
+                all_sessions.extend(
+                    antigravity_guard
+                        .iter()
+                        .flat_map(|cache| cache.sessions.iter().cloned()),
+                );
             }
-
         }
     }
 
@@ -487,7 +535,10 @@ pub(crate) fn get_sessions_internal(
 
     apply_session_metadata(connection, &mut all_sessions)?;
     all_sessions.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
-    let providers: Vec<_> = providers.into_iter().filter(|provider| !failed.contains(&provider.as_str())).collect();
+    let providers: Vec<_> = providers
+        .into_iter()
+        .filter(|provider| !failed.contains(&provider.as_str()))
+        .collect();
     // 冷啟動占位資料必須與本次回傳一致，包含路徑轉換及 Git 專案資訊。
     save_sessions_cache_to_db(connection, &providers, &all_sessions)?;
     // 顯示快取成功保存後才推進磁碟掃描游標，避免中斷時游標超前而漏掉 session。

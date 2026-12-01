@@ -1,6 +1,7 @@
 pub mod activity_snapshot;
 pub mod agents_config;
 pub mod analytics;
+pub mod herdr_integration;
 pub mod mcp_config;
 pub mod notifications;
 pub mod path_remaps;
@@ -14,6 +15,7 @@ pub mod tools;
 pub(crate) use activity_snapshot::*;
 pub(crate) use agents_config::*;
 pub(crate) use analytics::*;
+pub(crate) use herdr_integration::*;
 pub(crate) use mcp_config::*;
 pub(crate) use notifications::*;
 pub(crate) use path_remaps::*;

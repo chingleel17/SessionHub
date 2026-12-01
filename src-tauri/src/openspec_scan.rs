@@ -197,7 +197,11 @@ mod traversal_tests {
             .arg(&root)
             .output()
             .expect("create junction");
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
 
         let files = scan_change_extra_files(&root);
         // 先移除 junction，避免清理流程沿著循環目錄走訪。

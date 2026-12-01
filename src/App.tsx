@@ -30,6 +30,8 @@ import type {
   ProjectAgentsPrefs,
   ProjectGroup,
   ProjectSubTabState,
+  HerdrInstallResult,
+  HerdrIntegrationStatus,
   ProviderIntegrationStatus,
   ProviderQuota,
   QuotaSnapshot,
@@ -358,6 +360,33 @@ function App() {
   const settingsQuery = useQuery({
     queryKey: ["settings"],
     queryFn: () => invoke<AppSettings>("get_settings"),
+  });
+
+  const herdrIntegrationQuery = useQuery({
+    queryKey: ["herdr-integration"],
+    queryFn: () => invoke<HerdrIntegrationStatus>("get_herdr_integration_status"),
+    enabled: activeView === "settings",
+    refetchInterval: 5_000,
+  });
+  const herdrIntegrationMutation = useMutation({
+    mutationFn: async (action: "install" | "uninstall" | "switch") => {
+      if (action === "install") {
+        return invoke<HerdrInstallResult>("install_herdr_integration");
+      }
+      await invoke(action === "uninstall" ? "uninstall_herdr_integration" : "switch_herdr_layout");
+    },
+    onSuccess: (result, action) => {
+      if (result?.verified === "failed") {
+        showToast(`${t("settings.herdr.verificationFailed")} ${result.message}`);
+      } else if (result?.verified === "skipped") {
+        showToast(t("settings.herdr.verificationSkipped"));
+      } else {
+        showToast(t(action === "install" ? "settings.herdr.installed" :
+          action === "uninstall" ? "settings.herdr.removed" : "settings.herdr.switched"));
+      }
+    },
+    onError: (error) => showToast(resolveErrorMessage(error, t("settings.herdr.actionFailed"))),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["herdr-integration"] }),
   });
 
   const sessionsCachedQuery = useQuery({
@@ -2609,6 +2638,10 @@ function App() {
               onOpenProviderPath={(integration) => void handleOpenProviderPath(integration)}
               onEditProviderPath={(integration) => void handleEditProviderPath(integration)}
               pendingProviderAction={pendingProviderAction}
+              herdrIntegration={herdrIntegrationQuery.data}
+              herdrStatusError={herdrIntegrationQuery.isError}
+              herdrActionPending={herdrIntegrationMutation.isPending}
+              onHerdrAction={(action) => herdrIntegrationMutation.mutate(action)}
               onOpenEventMonitor={() => setShowEventMonitor(true)}
               jqAvailable={jqAvailableQuery.data ?? null}
               onRefreshQuota={handleRefreshQuota}
