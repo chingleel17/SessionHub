@@ -109,6 +109,54 @@ fn scan_openspec_specs(specs_dir: &Path) -> Vec<OpenSpecSpec> {
 
 const CHANGE_ARTIFACT_FILES: [&str; 3] = ["proposal.md", "design.md", "tasks.md"];
 
+pub(crate) fn active_change_dirs(changes_dir: &Path) -> impl Iterator<Item = PathBuf> {
+    fs::read_dir(changes_dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.file_name().is_some_and(|name| name != "archive") && path.is_dir())
+}
+
+pub(crate) fn change_artifacts(change_dir: &Path) -> [bool; 3] {
+    CHANGE_ARTIFACT_FILES.map(|name| change_dir.join(name).is_file())
+}
+
+/// 對齊 OpenSpec CLI 的逐行計數；不影響既有 SessionHub 畫面的進度解析。
+pub(crate) fn cli_task_counts(content: &str) -> (usize, usize) {
+    let mut done = 0;
+    let mut total = 0;
+    for line in content.lines() {
+        let line = line.trim_start_matches(cli_whitespace);
+        let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+        let after_bullet = match line.as_bytes().get(digits) {
+            Some(b'-' | b'*' | b'+') if digits == 0 => &line[1..],
+            Some(b'.' | b')') if (1..=9).contains(&digits) => &line[digits + 1..],
+            _ => continue,
+        };
+        let Some((marker, tail)) = after_bullet
+            .trim_start_matches(cli_whitespace)
+            .strip_prefix('[')
+            .and_then(|rest| rest.split_once(']'))
+        else {
+            continue;
+        };
+        let token = marker.trim_matches(cli_whitespace);
+        if token.encode_utf16().count() > 1
+            || (tail.starts_with(['(', '[']) && (!token.is_empty() || marker.is_empty()))
+        {
+            continue;
+        }
+        total += 1;
+        done += usize::from(matches!(token, "x" | "X"));
+    }
+    (done, total)
+}
+
+fn cli_whitespace(ch: char) -> bool {
+    (ch.is_whitespace() && ch != '\u{85}') || ch == '\u{feff}'
+}
+
 fn is_markdown_file(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
@@ -247,10 +295,8 @@ pub(crate) fn scan_openspec_change(change_dir: &Path) -> OpenSpecChange {
         .unwrap_or("unknown")
         .to_string();
 
-    let has_proposal = change_dir.join("proposal.md").is_file();
-    let has_design = change_dir.join("design.md").is_file();
+    let [has_proposal, has_design, has_tasks] = change_artifacts(change_dir);
     let tasks_path = change_dir.join("tasks.md");
-    let has_tasks = tasks_path.is_file();
     let task_progress = if has_tasks {
         parse_task_progress(&tasks_path)
     } else {
@@ -321,25 +367,11 @@ pub(crate) fn scan_openspec_section_internal(
         section,
         OpenSpecScanSection::Active | OpenSpecScanSection::All
     ) {
-        let changes_dir = openspec_dir.join("changes");
-        if changes_dir.is_dir() {
-            let mut result = Vec::new();
-            if let Ok(entries) = fs::read_dir(&changes_dir) {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.is_dir() {
-                        let dir_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-                        if dir_name != "archive" {
-                            result.push(scan_openspec_change(&path));
-                        }
-                    }
-                }
-            }
-            result.sort_by(|a, b| a.name.cmp(&b.name));
-            result
-        } else {
-            Vec::new()
-        }
+        let mut result: Vec<_> = active_change_dirs(&openspec_dir.join("changes"))
+            .map(|path| scan_openspec_change(&path))
+            .collect();
+        result.sort_by(|a, b| a.name.cmp(&b.name));
+        result
     } else {
         Vec::new()
     };

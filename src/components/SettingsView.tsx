@@ -38,6 +38,7 @@ type Props = {
   pendingProviderAction: string | null;
   herdrIntegration?: HerdrIntegrationStatus;
   herdrStatusError: boolean;
+  herdrStatusErrorDetail?: string;
   herdrActionPending: boolean;
   onHerdrAction: (action: "install" | "uninstall" | "switch") => void;
   onOpenEventMonitor: () => void;
@@ -187,6 +188,7 @@ export function SettingsView({
   pendingProviderAction,
   herdrIntegration,
   herdrStatusError,
+  herdrStatusErrorDetail,
   herdrActionPending,
   onHerdrAction,
   onOpenEventMonitor,
@@ -822,7 +824,12 @@ export function SettingsView({
               </div>
             ) : null}
           </div>
-          {herdrState === "needsUpdate" ? (
+          {herdrStatusError && herdrStatusErrorDetail ? (
+            <div className="provider-integration-error" role="alert">
+              <p>{herdrStatusErrorDetail}</p>
+            </div>
+          ) : null}
+          {!herdrStatusError && herdrState === "needsUpdate" ? (
             <p className="settings-field-desc">{t("settings.herdr.updateHint")}</p>
           ) : null}
         </div>

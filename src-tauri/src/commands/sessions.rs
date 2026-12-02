@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 use tauri::State;
 
 use crate::activity::get_session_activity_statuses_internal;
@@ -393,6 +393,7 @@ pub async fn get_sessions(
     })
     .await
     .map_err(|error| format!("failed to join sessions scan task: {error}"))??;
+    app_handle.state::<super::openspec_snapshot::OpenSpecFeed>().refresh();
 
     let sessions_for_indexing = sessions
         .sessions

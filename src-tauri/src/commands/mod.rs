@@ -1,4 +1,5 @@
 pub mod activity_snapshot;
+pub(crate) mod openspec_snapshot;
 pub mod agents_config;
 pub mod analytics;
 pub mod herdr_integration;

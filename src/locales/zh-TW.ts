@@ -10,7 +10,7 @@ export const zhTwMessages = {
   "settings.herdr.update": "更新",
   "settings.herdr.remove": "移除",
   "settings.herdr.switch": "切換版面",
-  "settings.herdr.updateHint": "更新會依目前的 Herdr 主版面重新產生 sessionhub 版面。",
+  "settings.herdr.updateHint": "更新會以 SessionHub 內建範本取代已安裝的 sessionhub 版面，不影響 Herdr 主版面。",
   "settings.herdr.cliMissing": "找不到 Herdr 命令列工具。",
   "settings.herdr.installed": "Herdr 整合安裝完成，驗證通過。",
   "settings.herdr.removed": "Herdr 整合已移除。",
