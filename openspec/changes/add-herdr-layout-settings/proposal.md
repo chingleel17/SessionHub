@@ -1,5 +1,13 @@
 # Proposal
 
+> **狀態：暫緩（2026-12-02）**
+>
+> - 決定：這些設定只做在 Herdr app 的 Settings 內，不做在 SessionHub 設定頁。
+> - 暫緩原因：Herdr 的 Settings 分類寫死在 `frame/settings/main.js`，而且 `frame/` 每次啟動都會被重寫，目前沒有開放給 mod 擴充的介面。
+> - 重啟條件：Herdr 開放 mod 新增設定分類後，再依該介面重寫本 change。
+> - 相關：OpenSpec 面板「依 space 記憶開關」已在 `add-openspec-snapshot-feed` 完成，使用分頁列的按鈕切換，沒有集中的設定畫面。
+> - 先前在 SessionHub 設定頁的實作已移出工作區，備份在 `git stash`（訊息：`backup: add-herdr-layout-settings 在 SessionHub 設定頁的實作`）。
+
 ## Why
 
 SessionHub 安裝的 sessionhub 版面目前只能整份套用：OpenSpec 按鈕、狀態列額度、側邊欄寬度與各區間距都固定。Herdr 本身沒有 mod 設定介面，使用者想調整就得手改版面 JSON，而且下次按「更新」時會被範本蓋回。把這些選項放進 SessionHub 設定頁，由安裝器依設定產生版面，才能安全地自訂並保留。
