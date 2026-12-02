@@ -6,17 +6,24 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::Mutex;
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 
 use super::activity_snapshot::snapshot_file_path;
 
 const MOD_NAME: &str = "sessionhub-status";
+const OPENSPEC_MOD: &str = "sessionhub-openspec";
 const LAYOUT_NAME: &str = "sessionhub";
 const PREVIEW_PATH: &str = "layouts/sessionhub.svg";
-const MARKER: &str = ".sessionhub-install.json";
-const MOD_FILES: [(&str, &str); 3] = [
+const LEGACY_MARKER: &str = ".sessionhub-install.json";
+const LAYOUT_TEMPLATE: &str = include_str!("../../../integrations/herdr/layouts/sessionhub.json");
+const THEME_FILE: &str = "sessionhub-dracula.json";
+const THEME: &str = include_str!("../../../integrations/herdr/themes/sessionhub-dracula.json");
+const TABS_ROW: &str = "tabs-row";
+const OPENSPEC_TOGGLE: &str = "openspec-toggle";
+const OPENSPEC_PANEL: &str = "openspec-panel";
+const OPENSPEC_BLOCK: &str = "openspec";
+const STATUS_FILES: &[(&str, &str)] = &[
     (
         "mod.json",
         include_str!("../../../integrations/herdr/sessionhub-status/mod.json"),
@@ -30,6 +37,30 @@ const MOD_FILES: [(&str, &str); 3] = [
         include_str!("../../../integrations/herdr/sessionhub-status/main.js"),
     ),
 ];
+const OPENSPEC_FILES: &[(&str, &str)] = &[
+    (
+        "mod.json",
+        include_str!("../../../integrations/herdr/sessionhub-openspec/mod.json"),
+    ),
+    (
+        "openspec.js",
+        include_str!("../../../integrations/herdr/sessionhub-openspec/openspec.js"),
+    ),
+    (
+        "main.js",
+        include_str!("../../../integrations/herdr/sessionhub-openspec/main.js"),
+    ),
+    (
+        "list-checks.svg",
+        include_str!("../../../integrations/herdr/sessionhub-openspec/list-checks.svg"),
+    ),
+    (
+        "refresh.svg",
+        include_str!("../../../integrations/herdr/sessionhub-openspec/refresh.svg"),
+    ),
+];
+const MANAGED_MODS: [(&str, &[(&str, &str)]); 2] =
+    [(MOD_NAME, STATUS_FILES), (OPENSPEC_MOD, OPENSPEC_FILES)];
 const PREVIEW: &str = include_str!("../../../integrations/herdr/layouts/sessionhub.svg");
 static INSTALL_LOCK: Mutex<()> = Mutex::new(());
 
@@ -65,12 +96,6 @@ pub struct HerdrInstallResult {
     message: String,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct InstallMarker {
-    main_layout_sha256: String,
-}
-
 fn resolve_herdr_home(
     override_path: Option<OsString>,
     xdg: Option<OsString>,
@@ -96,23 +121,30 @@ fn herdr_home() -> Result<PathBuf, String> {
 }
 
 struct IntegrationPaths {
+    home: PathBuf,
     mods: PathBuf,
     mod_dir: PathBuf,
+    mod_dirs: [PathBuf; MANAGED_MODS.len()],
     layouts: PathBuf,
-    main: PathBuf,
     layout: PathBuf,
     preview: PathBuf,
+    themes: PathBuf,
+    theme: PathBuf,
 }
 
 impl IntegrationPaths {
     fn new(home: &Path) -> Self {
         let mods = home.join("mods");
         let layouts = home.join("layouts");
+        let themes = home.join("themes");
         Self {
+            home: home.to_path_buf(),
             mod_dir: mods.join(MOD_NAME),
-            main: layouts.join("main.json"),
+            mod_dirs: MANAGED_MODS.map(|(name, _)| mods.join(name)),
             layout: layouts.join("sessionhub.json"),
             preview: home.join(PREVIEW_PATH),
+            theme: themes.join(THEME_FILE),
+            themes,
             mods,
             layouts,
         }
@@ -122,10 +154,14 @@ impl IntegrationPaths {
         for path in [
             &self.mods,
             &self.layouts,
-            &self.mod_dir,
             &self.layout,
             &self.preview,
-        ] {
+            &self.themes,
+            &self.theme,
+        ]
+        .into_iter()
+        .chain(&self.mod_dirs)
+        {
             reject_link(path)?;
         }
         Ok(())
@@ -171,7 +207,10 @@ fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, String> {
 fn replace_status_blocks(node: &mut Value, snapshot_path: &str) -> usize {
     let mut count = 0;
     if let Some(content) = node.get_mut("content").and_then(Value::as_object_mut) {
-        if content.get("mod").and_then(Value::as_str) == Some("workspace-status") {
+        if matches!(
+            content.get("mod").and_then(Value::as_str),
+            Some(MOD_NAME | "workspace-status")
+        ) {
             content.insert("mod".into(), json!(MOD_NAME));
             let props = content.entry("props").or_insert_with(|| json!({}));
             if !props.is_object() {
@@ -190,59 +229,157 @@ fn replace_status_blocks(node: &mut Value, snapshot_path: &str) -> usize {
     count
 }
 
-fn build_layout(main: &[u8], snapshot_path: &Path) -> Result<Vec<u8>, String> {
-    let mut layout: Value = serde_json::from_slice(main)
-        .map_err(|error| format!("Invalid Herdr main layout: {error}"))?;
+fn layout_nodes(node: &Value) -> impl Iterator<Item = &Value> {
+    let mut nodes = vec![node];
+    std::iter::from_fn(move || {
+        let node = nodes.pop()?;
+        if let Some(children) = node["children"].as_array() {
+            nodes.extend(children.iter().rev());
+        }
+        Some(node)
+    })
+}
+
+fn has_tabs(node: &Value) -> bool {
+    node["type"] == "block" && node["content"]["mod"] == "tabs"
+}
+
+fn has_active_tab(node: &Value) -> bool {
+    node["type"] == "block" && node["content"].get("tab").is_some()
+}
+
+fn wrap_tabs_block(node: &mut Value) {
+    if has_tabs(node) {
+        let mut tabs = node.take();
+        let mut row = json!({
+            "id": TABS_ROW,
+            "type": "row",
+            "resizable": false,
+            "children": []
+        });
+        if let Some(size) = tabs.get("size") {
+            row["size"] = size.clone();
+        }
+        tabs["size"] = json!({ "weight": 1 });
+        row["children"] = json!([
+            {
+                "id": OPENSPEC_TOGGLE, "type": "block", "size": { "px": 112 },
+                "content": { "mod": OPENSPEC_MOD, "props": { "role": "toggle" } }
+            },
+            tabs
+        ]);
+        *node = row;
+    } else if let Some(children) = node.get_mut("children").and_then(Value::as_array_mut) {
+        for child in children {
+            wrap_tabs_block(child);
+        }
+    }
+}
+
+fn append_openspec_panel(node: &mut Value) -> bool {
+    let row = node["type"] == "row";
+    let Some(children) = node.get_mut("children").and_then(Value::as_array_mut) else {
+        return false;
+    };
+    if row && children.iter().any(has_active_tab) {
+        children.push(json!({
+            "id": OPENSPEC_PANEL, "type": "column", "hidden": true,
+            "size": { "px": 400 }, "min": 360, "max": 720,
+            "children": [{ "id": OPENSPEC_BLOCK, "type": "block", "content": { "mod": OPENSPEC_MOD } }]
+        }));
+        return true;
+    }
+    children.iter_mut().any(append_openspec_panel)
+}
+
+fn build_layout(template: &[u8], snapshot_path: &Path) -> Result<Vec<u8>, String> {
+    let mut layout: Value = serde_json::from_slice(template)
+        .map_err(|error| format!("Invalid SessionHub layout template: {error}"))?;
     let snapshot_path = snapshot_path.to_string_lossy().replace('\\', "/");
     let count = replace_status_blocks(&mut layout, &snapshot_path);
     if count != 1 {
         return Err(format!(
-            "Expected exactly one workspace-status block in the Herdr main layout, found {count}."
+            "Expected exactly one sessionhub-status or workspace-status block in the SessionHub layout template, found {count}."
         ));
     }
+    for id in [TABS_ROW, OPENSPEC_TOGGLE, OPENSPEC_PANEL, OPENSPEC_BLOCK] {
+        if layout_nodes(&layout).any(|node| node["id"] == id) {
+            return Err(format!(
+                "SessionHub layout template already uses the ID {id}."
+            ));
+        }
+    }
+    for (label, predicate) in [
+        ("tabs", has_tabs as fn(&Value) -> bool),
+        ("workspace tab", has_active_tab),
+    ] {
+        let count = layout_nodes(&layout).filter(|node| predicate(node)).count();
+        if count != 1 {
+            return Err(format!(
+                "Expected exactly one {label} block in the SessionHub layout template, found {count}."
+            ));
+        }
+    }
+    if !append_openspec_panel(&mut layout) {
+        return Err("The Herdr workspace tab block must be inside a row.".into());
+    }
+    wrap_tabs_block(&mut layout);
     layout["preview"] = json!(PREVIEW_PATH);
     let mut bytes = serde_json::to_vec_pretty(&layout).map_err(|error| error.to_string())?;
     bytes.push(b'\n');
     Ok(bytes)
 }
 
-fn main_hash(main: &[u8]) -> String {
-    Sha256::digest(main)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+fn matches_json(actual: &[u8], expected: &[u8]) -> bool {
+    actual == expected
+        || matches!(
+            (serde_json::from_slice::<Value>(actual), serde_json::from_slice::<Value>(expected)),
+            (Ok(actual), Ok(expected)) if actual == expected
+        )
 }
 
-fn integration_state(paths: &IntegrationPaths) -> Result<IntegrationState, String> {
-    let Some(main) = read_optional(&paths.main)? else {
+fn integration_state(
+    paths: &IntegrationPaths,
+    snapshot_path: &Path,
+) -> Result<IntegrationState, String> {
+    if !paths.home.is_dir() {
         return Ok(IntegrationState::NotDetected);
+    }
+    paths.check_managed_paths()?;
+    let Some(layout) = read_optional(&paths.layout)? else {
+        return Ok(IntegrationState::NotInstalled);
     };
-    if !paths.mod_dir.is_dir() || !paths.layout.is_file() {
+    if !paths.mod_dir.is_dir() {
         return Ok(IntegrationState::NotInstalled);
     }
-    for (file, expected) in MOD_FILES {
-        if read_optional(&paths.mod_dir.join(file))?.as_deref() != Some(expected.as_bytes()) {
-            return Ok(IntegrationState::NeedsUpdate);
+    for (dir, (_, files)) in paths.mod_dirs.iter().zip(MANAGED_MODS) {
+        for (file, expected) in files {
+            if read_optional(&dir.join(file))?.as_deref() != Some(expected.as_bytes()) {
+                return Ok(IntegrationState::NeedsUpdate);
+            }
         }
     }
     if read_optional(&paths.preview)?.as_deref() != Some(PREVIEW.as_bytes()) {
         return Ok(IntegrationState::NeedsUpdate);
     }
-    let marker = read_optional(&paths.mod_dir.join(MARKER))?
-        .and_then(|bytes| serde_json::from_slice::<InstallMarker>(&bytes).ok());
-    Ok(
-        if marker.is_some_and(|marker| marker.main_layout_sha256 == main_hash(&main)) {
-            IntegrationState::Installed
-        } else {
-            IntegrationState::NeedsUpdate
-        },
-    )
+    if !read_optional(&paths.theme)?.is_some_and(|theme| matches_json(&theme, THEME.as_bytes()))
+        || !matches_json(
+            &layout,
+            &build_layout(LAYOUT_TEMPLATE.as_bytes(), snapshot_path)?,
+        )
+    {
+        return Ok(IntegrationState::NeedsUpdate);
+    }
+    Ok(IntegrationState::Installed)
 }
 
-fn get_herdr_integration_status_internal(home: &Path) -> Result<HerdrIntegrationStatus, String> {
+fn get_herdr_integration_status_internal(
+    home: &Path,
+    snapshot_path: &Path,
+) -> Result<HerdrIntegrationStatus, String> {
     let _lock = INSTALL_LOCK.lock().map_err(|error| error.to_string())?;
     Ok(HerdrIntegrationStatus {
-        state: integration_state(&IntegrationPaths::new(home))?,
+        state: integration_state(&IntegrationPaths::new(home), snapshot_path)?,
         herdr_home: home.to_path_buf(),
         cli_available: find_cli().is_some(),
     })
@@ -276,32 +413,63 @@ fn install_herdr_integration_internal(
 ) -> Result<HerdrInstallResult, String> {
     let _lock = INSTALL_LOCK.lock().map_err(|error| error.to_string())?;
     let paths = IntegrationPaths::new(home);
-    write_integration_files(&paths, snapshot_path)?;
-    Ok(verify_install(find_cli().as_deref(), home, &paths.mod_dir))
+    write_integration_files(&paths, LAYOUT_TEMPLATE.as_bytes(), snapshot_path)?;
+    Ok(verify_install(find_cli().as_deref(), home, &paths))
 }
 
-fn write_integration_files(paths: &IntegrationPaths, snapshot_path: &Path) -> Result<(), String> {
+fn write_integration_files(
+    paths: &IntegrationPaths,
+    template: &[u8],
+    snapshot_path: &Path,
+) -> Result<(), String> {
+    if !paths.home.is_dir() {
+        return Err(format!(
+            "Herdr configuration directory not found: {}",
+            paths.home.display()
+        ));
+    }
     paths.check_managed_paths()?;
-    let main = fs::read(&paths.main).map_err(|error| path_error(&paths.main, error))?;
-    let layout = build_layout(&main, snapshot_path)?;
-    let marker = serde_json::to_vec(&InstallMarker {
-        main_layout_sha256: main_hash(&main),
-    })
-    .map_err(|error| error.to_string())?;
-    let marker_path = paths.mod_dir.join(MARKER);
-    let files = MOD_FILES.map(|(file, contents)| (paths.mod_dir.join(file), contents.as_bytes()));
+    let layout = build_layout(template, snapshot_path)?;
+    let existing_theme = read_optional(&paths.theme)?;
+    if existing_theme
+        .as_ref()
+        .is_some_and(|theme| !matches_json(theme, THEME.as_bytes()))
+    {
+        return Err(format!(
+            "Herdr theme conflict: {} already exists with different content.",
+            paths.theme.display()
+        ));
+    }
+    let marker_path = paths.mod_dir.join(LEGACY_MARKER);
+    let files: Vec<_> = paths
+        .mod_dirs
+        .iter()
+        .zip(MANAGED_MODS)
+        .flat_map(|(dir, (_, files))| {
+            files
+                .iter()
+                .map(move |(file, contents)| (dir.join(file), contents.as_bytes()))
+        })
+        .collect();
     for (path, _) in &files {
         reject_link(path)?;
     }
     reject_link(&marker_path)?;
-    fs::create_dir_all(&paths.mod_dir).map_err(|error| path_error(&paths.mod_dir, error))?;
-    remove_file(&marker_path)?;
+    for dir in &paths.mod_dirs {
+        fs::create_dir_all(dir).map_err(|error| path_error(dir, error))?;
+    }
+    for dir in [&paths.layouts, &paths.themes] {
+        fs::create_dir_all(dir).map_err(|error| path_error(dir, error))?;
+    }
     for (path, contents) in files {
         write_file(&path, contents)?;
     }
+    if existing_theme.is_none() {
+        write_file(&paths.theme, THEME.as_bytes())?;
+    }
     write_file(&paths.preview, PREVIEW.as_bytes())?;
     write_file(&paths.layout, &layout)?;
-    write_file(&marker_path, &marker)?;
+    remove_file(&marker_path)?;
     Ok(())
 }
 
@@ -309,13 +477,21 @@ fn uninstall_herdr_integration_internal(home: &Path) -> Result<(), String> {
     let _lock = INSTALL_LOCK.lock().map_err(|error| error.to_string())?;
     let paths = IntegrationPaths::new(home);
     paths.check_managed_paths()?;
+    let remove_theme =
+        read_optional(&paths.theme)?.is_some_and(|theme| matches_json(&theme, THEME.as_bytes()));
     remove_file(&paths.layout)?;
     remove_file(&paths.preview)?;
-    match fs::remove_dir_all(&paths.mod_dir) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(path_error(&paths.mod_dir, error)),
+    for dir in &paths.mod_dirs {
+        match fs::remove_dir_all(dir) {
+            Ok(()) => (),
+            Err(error) if error.kind() == ErrorKind::NotFound => (),
+            Err(error) => return Err(path_error(dir, error)),
+        }
     }
+    if remove_theme {
+        remove_file(&paths.theme)?;
+    }
+    Ok(())
 }
 
 fn find_cli() -> Option<PathBuf> {
@@ -363,40 +539,46 @@ fn cli_message(output: &Output) -> String {
         .join("\n")
 }
 
-fn verify_install(cli: Option<&Path>, home: &Path, mod_dir: &Path) -> HerdrInstallResult {
+fn verify_install(cli: Option<&Path>, home: &Path, paths: &IntegrationPaths) -> HerdrInstallResult {
     let Some(cli) = cli else {
         return HerdrInstallResult {
             verified: Verification::Skipped,
             message: String::new(),
         };
     };
-    match herdr_command(cli, home).arg("check").arg(mod_dir).output() {
-        Ok(output) if output.status.success() => HerdrInstallResult {
-            verified: Verification::Passed,
-            message: cli_message(&output),
-        },
-        Ok(output) => {
-            let message = cli_message(&output);
-            HerdrInstallResult {
-                verified: Verification::Failed,
-                message: if message.is_empty() {
+    let mut verified = Verification::Passed;
+    let mut messages = Vec::new();
+    for (mod_dir, (name, _)) in paths.mod_dirs.iter().zip(MANAGED_MODS) {
+        let (passed, message) = match herdr_command(cli, home).arg("check").arg(mod_dir).output() {
+            Ok(output) => {
+                let passed = output.status.success();
+                let message = cli_message(&output);
+                let message = if !passed && message.is_empty() {
                     output.status.to_string()
                 } else {
                     message
-                },
+                };
+                (passed, message)
             }
+            Err(error) => (false, error.to_string()),
+        };
+        if !passed {
+            verified = Verification::Failed;
         }
-        Err(error) => HerdrInstallResult {
-            verified: Verification::Failed,
-            message: error.to_string(),
-        },
+        if !message.is_empty() {
+            messages.push(format!("{name}: {message}"));
+        }
+    }
+    HerdrInstallResult {
+        verified,
+        message: messages.join("\n"),
     }
 }
 
-fn switch_herdr_layout_internal(home: &Path) -> Result<(), String> {
+fn switch_herdr_layout_internal(home: &Path, snapshot_path: &Path) -> Result<(), String> {
     let _lock = INSTALL_LOCK.lock().map_err(|error| error.to_string())?;
     if !matches!(
-        integration_state(&IntegrationPaths::new(home))?,
+        integration_state(&IntegrationPaths::new(home), snapshot_path)?,
         IntegrationState::Installed | IntegrationState::NeedsUpdate
     ) {
         return Err("The SessionHub layout is not installed.".into());
@@ -419,7 +601,7 @@ fn switch_herdr_layout_internal(home: &Path) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn get_herdr_integration_status() -> Result<HerdrIntegrationStatus, String> {
-    get_herdr_integration_status_internal(&herdr_home()?)
+    get_herdr_integration_status_internal(&herdr_home()?, &snapshot_file_path()?)
 }
 
 #[tauri::command]
@@ -434,14 +616,23 @@ pub async fn uninstall_herdr_integration() -> Result<(), String> {
 
 #[tauri::command]
 pub async fn switch_herdr_layout() -> Result<(), String> {
-    switch_herdr_layout_internal(&herdr_home()?)
+    switch_herdr_layout_internal(&herdr_home()?, &snapshot_file_path()?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const MAIN: &str = r#"{"title":"Herdr","children":[{"children":[{"content":{"mod":"workspace-status","props":{"existing":42},"other":true}}]}]}"#;
+    const MAIN: &str = r#"{
+        "title":"Herdr", "type":"column", "children":[
+            {"children":[{"content":{"mod":"workspace-status","props":{"existing":42},"other":true}}]},
+            {"id":"tabs", "type":"block", "size":{"px":42}, "window_drag":true, "content":{"mod":"tabs","props":{"sample":true}}},
+            {"id":"work-body","type":"row","gap":8,"children":[
+                {"id":"main","type":"block","content":{"tab":"active"}},
+                {"id":"panel","type":"column","hidden":true}
+            ]}
+        ]
+    }"#;
 
     #[test]
     fn resolves_home_in_precedence_order() {
@@ -466,7 +657,7 @@ mod tests {
     }
 
     #[test]
-    fn updates_only_the_status_block_and_preview() {
+    fn builds_layout_with_status_preview_and_openspec_blocks() {
         let bytes =
             build_layout(MAIN.as_bytes(), Path::new(r"C:\SessionHub\activity.json")).unwrap();
         let layout: Value = serde_json::from_slice(&bytes).unwrap();
@@ -480,6 +671,35 @@ mod tests {
             "C:/SessionHub/activity.json"
         );
         assert_eq!(content["other"], true);
+        let tabs_row = &layout["children"][1];
+        assert_eq!(tabs_row["id"], TABS_ROW);
+        assert_eq!(tabs_row["size"], json!({ "px": 42 }));
+        assert_eq!(tabs_row["resizable"], false);
+        let toggle = &tabs_row["children"][0];
+        assert_eq!(toggle["id"], OPENSPEC_TOGGLE);
+        assert_eq!(
+            toggle["content"],
+            json!({"mod":OPENSPEC_MOD,"props":{"role":"toggle"}})
+        );
+        let tabs = &tabs_row["children"][1];
+        assert_eq!(tabs["size"], json!({"weight":1}));
+        assert_eq!(tabs["window_drag"], true);
+        assert_eq!(tabs["content"]["props"]["sample"], true);
+        let work = &layout["children"][2];
+        assert_eq!(work["gap"], 8);
+        assert_eq!(work["children"][1]["id"], "panel");
+        let panel = &work["children"][2];
+        assert_eq!(panel["id"], OPENSPEC_PANEL);
+        assert_eq!(panel["hidden"], true);
+        assert_eq!(panel["children"][0]["content"]["mod"], OPENSPEC_MOD);
+        for id in [TABS_ROW, OPENSPEC_TOGGLE, OPENSPEC_PANEL, OPENSPEC_BLOCK] {
+            assert_eq!(
+                layout_nodes(&layout)
+                    .filter(|node| node["id"] == id)
+                    .count(),
+                1
+            );
+        }
     }
 
     #[test]
@@ -515,15 +735,22 @@ mod tests {
     #[test]
     fn detects_installs_updates_and_removes_managed_files() {
         let home = TestHome::new("lifecycle");
+        let missing = IntegrationPaths::new(&home.0.join("missing"));
         let paths = IntegrationPaths::new(&home.0);
+        let snapshot = home.0.join("activity-snapshot.json");
         let state = || {
-            get_herdr_integration_status_internal(&home.0)
+            get_herdr_integration_status_internal(&home.0, &snapshot)
                 .unwrap()
                 .state
         };
-        assert_eq!(state(), IntegrationState::NotDetected);
+        assert_eq!(
+            integration_state(&missing, &snapshot).unwrap(),
+            IntegrationState::NotDetected
+        );
+        assert!(install_herdr_integration_internal(&missing.home, &snapshot).is_err());
+        assert!(!missing.home.exists());
+        assert_eq!(state(), IntegrationState::NotInstalled);
         fs::create_dir(&paths.layouts).unwrap();
-        fs::write(&paths.main, MAIN).unwrap();
         let other_layout = paths.layouts.join("other.json");
         fs::write(&other_layout, "other layout").unwrap();
         let other_mod = paths.mods.join("other");
@@ -531,31 +758,92 @@ mod tests {
         fs::write(other_mod.join("main.js"), "other mod").unwrap();
         assert_eq!(state(), IntegrationState::NotInstalled);
 
-        let snapshot = home.0.join("activity-snapshot.json");
-        let install = || write_integration_files(&paths, &snapshot).unwrap();
+        let install =
+            || write_integration_files(&paths, LAYOUT_TEMPLATE.as_bytes(), &snapshot).unwrap();
+        fs::create_dir_all(&paths.mod_dir).unwrap();
+        for (file, expected) in STATUS_FILES {
+            fs::write(paths.mod_dir.join(file), expected).unwrap();
+        }
+        let marker = paths.mod_dir.join(LEGACY_MARKER);
+        fs::write(&marker, r#"{"mainLayoutSha256":"old-hash"}"#).unwrap();
+        fs::write(&paths.layout, LAYOUT_TEMPLATE).unwrap();
+        assert_eq!(state(), IntegrationState::NeedsUpdate);
+
+        install();
+        assert!(!marker.exists());
+        assert_eq!(state(), IntegrationState::Installed);
+        assert_eq!(fs::read(&paths.preview).unwrap(), PREVIEW.as_bytes());
+        assert_eq!(fs::read(&paths.theme).unwrap(), THEME.as_bytes());
+        let layout: Value = serde_json::from_slice(&fs::read(&paths.layout).unwrap()).unwrap();
+        assert_eq!(layout["theme"], "sessionhub-dracula");
+        for name in [
+            "spaces-compact",
+            "agents-claude-mode",
+            MOD_NAME,
+            OPENSPEC_MOD,
+        ] {
+            assert!(layout_nodes(&layout).any(|node| node["content"]["mod"] == name));
+        }
+        let status = layout_nodes(&layout)
+            .find(|node| node["content"]["mod"] == MOD_NAME)
+            .unwrap();
+        assert_eq!(
+            status["content"]["props"]["snapshotPath"],
+            snapshot.to_string_lossy().replace('\\', "/")
+        );
+        assert_eq!(
+            integration_state(&paths, Path::new("different.json")).unwrap(),
+            IntegrationState::NeedsUpdate
+        );
+        for id in [TABS_ROW, OPENSPEC_TOGGLE, OPENSPEC_PANEL, OPENSPEC_BLOCK] {
+            assert!(layout_nodes(&layout).any(|node| node["id"] == id));
+        }
+        let openspec_mod = paths.mods.join(OPENSPEC_MOD);
+        for (file, expected) in OPENSPEC_FILES {
+            assert_eq!(
+                fs::read(openspec_mod.join(file)).unwrap(),
+                expected.as_bytes()
+            );
+        }
+        fs::remove_dir_all(&openspec_mod).unwrap();
+        assert_eq!(state(), IntegrationState::NeedsUpdate);
         install();
         assert_eq!(state(), IntegrationState::Installed);
 
-        for path in [paths.mod_dir.join("quota.js"), paths.preview.clone()] {
+        for path in [
+            paths.mod_dir.join("quota.js"),
+            paths.preview.clone(),
+            openspec_mod.join("main.js"),
+            paths.layout.clone(),
+        ] {
             fs::write(path, "modified").unwrap();
             assert_eq!(state(), IntegrationState::NeedsUpdate);
             install();
             assert_eq!(state(), IntegrationState::Installed);
         }
-        fs::remove_file(paths.mod_dir.join(MARKER)).unwrap();
+        fs::remove_file(&paths.theme).unwrap();
         assert_eq!(state(), IntegrationState::NeedsUpdate);
         install();
 
-        let changed_main = format!("{MAIN}\n");
-        fs::write(&paths.main, &changed_main).unwrap();
-        assert_eq!(state(), IntegrationState::NeedsUpdate);
+        let reformatted = serde_json::from_str::<Value>(THEME).unwrap().to_string();
+        fs::write(&paths.theme, &reformatted).unwrap();
+        assert_eq!(state(), IntegrationState::Installed);
         install();
+        assert_eq!(fs::read_to_string(&paths.theme).unwrap(), reformatted);
+        let main = paths.layouts.join("main.json");
+        fs::write(&main, "invalid main layout ignored by SessionHub").unwrap();
+        assert_eq!(state(), IntegrationState::Installed);
+        fs::write(&marker, "obsolete marker ignored by SessionHub").unwrap();
         assert_eq!(state(), IntegrationState::Installed);
 
         uninstall_herdr_integration_internal(&home.0).unwrap();
         assert!(!paths.mod_dir.exists() && !paths.layout.exists() && !paths.preview.exists());
+        assert!(!openspec_mod.exists() && !paths.theme.exists());
         assert_eq!(state(), IntegrationState::NotInstalled);
-        assert_eq!(fs::read_to_string(&paths.main).unwrap(), changed_main);
+        assert_eq!(
+            fs::read_to_string(main).unwrap(),
+            "invalid main layout ignored by SessionHub"
+        );
         assert_eq!(fs::read_to_string(other_layout).unwrap(), "other layout");
         assert_eq!(
             fs::read_to_string(other_mod.join("main.js")).unwrap(),
@@ -564,12 +852,95 @@ mod tests {
     }
 
     #[test]
+    fn preserves_a_conflicting_theme_during_install_and_removal() {
+        let home = TestHome::new("theme-conflict");
+        let paths = IntegrationPaths::new(&home.0);
+        let snapshot = Path::new("snapshot.json");
+        write_integration_files(&paths, LAYOUT_TEMPLATE.as_bytes(), snapshot).unwrap();
+        fs::write(&paths.theme, r#"{"custom":true}"#).unwrap();
+        let previous_layout = fs::read(&paths.layout).unwrap();
+        let quota = paths.mod_dir.join("quota.js");
+        fs::write(&quota, "old quota").unwrap();
+        assert_eq!(
+            integration_state(&paths, snapshot).unwrap(),
+            IntegrationState::NeedsUpdate
+        );
+        let error = install_herdr_integration_internal(&home.0, snapshot)
+            .err()
+            .unwrap();
+        assert!(error.contains("theme conflict") && error.contains(THEME_FILE));
+        assert_eq!(fs::read(&paths.layout).unwrap(), previous_layout);
+        assert_eq!(fs::read_to_string(&quota).unwrap(), "old quota");
+        uninstall_herdr_integration_internal(&home.0).unwrap();
+        assert_eq!(
+            fs::read_to_string(&paths.theme).unwrap(),
+            r#"{"custom":true}"#
+        );
+    }
+
+    #[test]
     fn invalid_layout_leaves_the_filesystem_untouched() {
         let home = TestHome::new("invalid");
         let paths = IntegrationPaths::new(&home.0);
         fs::create_dir(&paths.layouts).unwrap();
-        fs::write(&paths.main, "{}").unwrap();
-        assert!(install_herdr_integration_internal(&home.0, Path::new("snapshot.json")).is_err());
+        assert!(write_integration_files(&paths, b"{}", Path::new("snapshot.json")).is_err());
+        assert!(!paths.mods.exists() && !paths.layout.exists() && !paths.preview.exists());
+    }
+
+    #[test]
+    fn refuses_missing_or_duplicate_blocks_and_conflicting_ids_before_writing() {
+        let home = TestHome::new("layout-conflicts");
+        let paths = IntegrationPaths::new(&home.0);
+        fs::create_dir(&paths.layouts).unwrap();
+        let main: Value = serde_json::from_str(MAIN).unwrap();
+        for (layout, expected) in [
+            (
+                MAIN.replace(r#""mod":"tabs""#, r#""mod":"other""#),
+                "tabs block",
+            ),
+            (
+                MAIN.replace(r#""tab":"active""#, r#""other":"active""#),
+                "workspace tab block",
+            ),
+            (
+                MAIN.replace(r#""type":"row","gap""#, r#""type":"column","gap""#),
+                "inside a row",
+            ),
+        ] {
+            assert!(
+                write_integration_files(&paths, layout.as_bytes(), Path::new("snapshot.json"))
+                    .unwrap_err()
+                    .contains(expected)
+            );
+        }
+        for (node, expected) in [
+            (main["children"][1].clone(), "tabs block"),
+            (main["children"][2].clone(), "workspace tab block"),
+        ] {
+            let mut duplicate = main.clone();
+            duplicate["children"].as_array_mut().unwrap().push(node);
+            let error = write_integration_files(
+                &paths,
+                duplicate.to_string().as_bytes(),
+                Path::new("snapshot.json"),
+            )
+            .unwrap_err();
+            assert!(
+                error.contains(expected) && error.contains("found 2"),
+                "{error}"
+            );
+        }
+        for id in [TABS_ROW, OPENSPEC_TOGGLE, OPENSPEC_PANEL, OPENSPEC_BLOCK] {
+            let mut conflict = main.clone();
+            conflict["children"][2]["children"][1]["id"] = json!(id);
+            assert!(write_integration_files(
+                &paths,
+                conflict.to_string().as_bytes(),
+                Path::new("snapshot.json")
+            )
+            .unwrap_err()
+            .contains(id));
+        }
         assert!(!paths.mods.exists() && !paths.layout.exists() && !paths.preview.exists());
     }
 
@@ -577,9 +948,22 @@ mod tests {
     fn verification_skips_a_missing_cli() {
         let path = Path::new(".");
         assert_eq!(
-            verify_install(None, path, path).verified,
+            verify_install(None, path, &IntegrationPaths::new(path)).verified,
             Verification::Skipped
         );
+    }
+
+    #[test]
+    fn verification_names_each_mod_when_cli_cannot_run() {
+        let home = TestHome::new("verification");
+        let result = verify_install(
+            Some(&home.0.join("missing-herdr-app")),
+            &home.0,
+            &IntegrationPaths::new(&home.0),
+        );
+        assert_eq!(result.verified, Verification::Failed);
+        assert!(result.message.contains(MOD_NAME));
+        assert!(result.message.contains(OPENSPEC_MOD));
     }
 
     #[test]

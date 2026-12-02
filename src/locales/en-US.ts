@@ -12,7 +12,7 @@ export const enUsMessages: Record<MessageKey, string> = {
   "settings.herdr.update": "Update",
   "settings.herdr.remove": "Remove",
   "settings.herdr.switch": "Switch layout",
-  "settings.herdr.updateHint": "Updating regenerates the sessionhub layout from your current Herdr main layout.",
+  "settings.herdr.updateHint": "Updating replaces the installed sessionhub layout with one based on the built-in SessionHub template. Your Herdr main layout is unaffected.",
   "settings.herdr.cliMissing": "Herdr's command-line tool could not be found.",
   "settings.herdr.installed": "Herdr integration installed and verified.",
   "settings.herdr.removed": "Herdr integration removed.",

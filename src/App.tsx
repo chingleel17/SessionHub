@@ -2676,6 +2676,7 @@ function App() {
               pendingProviderAction={pendingProviderAction}
               herdrIntegration={herdrIntegrationQuery.data}
               herdrStatusError={herdrIntegrationQuery.isError}
+              herdrStatusErrorDetail={resolveErrorMessage(herdrIntegrationQuery.error, "")}
               herdrActionPending={herdrIntegrationMutation.isPending}
               onHerdrAction={(action) => herdrIntegrationMutation.mutate(action)}
               onOpenEventMonitor={() => setShowEventMonitor(true)}

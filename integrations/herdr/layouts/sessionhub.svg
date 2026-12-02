@@ -1,21 +1,25 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="480" height="300" viewBox="0 0 480 300" role="img" aria-labelledby="title">
-  <title id="title">Herdr workspace with SessionHub quota status</title>
+  <title id="title">Herdr workspace with SessionHub quota status and OpenSpec panel</title>
   <rect x="1" y="1" width="478" height="298" rx="16" fill="#111418" stroke="#363d46"/>
-  <path d="M1 36h478M126 36v230M1 266h478" stroke="#363d46"/>
+  <path d="M1 36h478M126 36v230M334 36v230M1 266h478" stroke="#363d46"/>
+  <rect x="138" y="8" width="68" height="21" rx="5" fill="#263647"/>
+  <path d="m144 19 2 2 3-4m3 1h5m-5 4h5" fill="none" stroke="#9dbfea" stroke-linecap="round" stroke-linejoin="round"/>
   <g fill="#68727e">
     <circle cx="20" cy="19" r="3"/><circle cx="31" cy="19" r="3"/><circle cx="42" cy="19" r="3"/>
     <rect x="18" y="62" width="72" height="6" rx="3"/><rect x="18" y="119" width="62" height="6" rx="3"/>
-    <rect x="154" y="65" width="83" height="6" rx="3"/><rect x="316" y="65" width="71" height="6" rx="3"/>
+    <rect x="154" y="65" width="83" height="6" rx="3"/><rect x="346" y="101" width="82" height="5" rx="2.5"/><rect x="346" y="140" width="91" height="5" rx="2.5"/>
   </g>
   <g fill="#242a32">
     <rect x="12" y="80" width="102" height="27" rx="6"/>
-    <rect x="144" y="84" width="152" height="152" rx="8"/>
-    <rect x="308" y="84" width="152" height="152" rx="8"/>
+    <rect x="144" y="84" width="174" height="152" rx="8"/>
   </g>
   <g stroke="#4d5865" stroke-width="4" stroke-linecap="round">
-    <path d="M158 105h65m-65 14h106m-106 14h83m81-28h98m-98 14h69m-69 14h111"/>
+    <path d="M158 105h65m-65 14h106m-106 14h83M346 117h108m-108 39h108"/>
   </g>
+  <path d="M346 117h67m-67 39h35" stroke="#9dbfea" stroke-width="4" stroke-linecap="round"/>
   <g font-family="sans-serif" font-size="10">
+    <text x="161" y="22" fill="#c4daf7">OpenSpec</text>
+    <text x="346" y="69" fill="#c4daf7">OpenSpec</text>
     <text x="17" y="286" fill="#a5afbb">SessionHub</text>
     <text x="268" y="286" fill="#e5a38c">CC</text><text x="295" y="286" fill="#fbbf24">34%</text>
     <text x="325" y="286" fill="#8de4bb">CX</text><text x="352" y="286" fill="#fb923c">58%</text>

@@ -306,12 +306,17 @@ input[type="checkbox"]:focus-visible {
   }
 }
 
-.session-action-button {
+/* 權重需高於 .ui-icon-button:disabled，停用按鈕才會一起隱藏 */
+.session-actions .session-action-button {
   opacity: 0;
 }
 .session-card:hover .session-action-button,
 .session-card:focus-within .session-action-button {
   opacity: 1;
+}
+.session-card:hover .session-action-button:disabled,
+.session-card:focus-within .session-action-button:disabled {
+  opacity: 0.48;
 }
 .ui-icon-button[title]:hover::after,
 .ui-icon-button[title]:focus-visible::after {
