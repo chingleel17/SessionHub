@@ -1,13 +1,16 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, TextView, v_flex } from "gpui-base";
 import { checking, exec, focused, layout, props, readTextFile, run, spaces, theme, watchFolder, window as appWindow, writeTextFile } from "herdr";
-import { ARTIFACTS, defaultArtifact, normalizePath, parseOpenSpecList, ProjectCache, resolveChangeAction, shouldRefreshArtifact, splitTasks, TEXT, toggleTask } from "./openspec.js";
+import { ARTIFACTS, changesDirectory, countTaskProgress, defaultArtifact, isSnapshotChange, normalizePath, parseOpenSpecList, parseSnapshot, ProjectCache, resolveChangeAction, sameProjectRoot, shouldRefreshArtifact, snapshotProject, splitTasks, syncSpacePanel, TEXT, toggleTask } from "./openspec.js";
 
 const PANEL_ID = "openspec-panel";
+const SPACE_PANEL_KEY = "sessionhub-openspec-visibility-v1";
 const LIST_ARGS = ["list", "--json"];
 const FALLBACK_MS = 30_000;
 const FONT_SIZE = { body: 13, control: 12, detail: 11 };
 let projectCache;
+let activePanel;
+let spacePanelState;
 
 function getProjectCache() {
   let storage;
@@ -35,7 +38,7 @@ async function loadProject(cwd, on) {
   const project = parseOpenSpecList(result.stdout);
   if (!project.root) return project;
   project.changes = await Promise.all(project.changes.map(async (change) => {
-    const directory = `${normalizePath(project.root)}/openspec/changes/${change.name}`;
+    const directory = `${changesDirectory(project.root)}/${change.name}`;
     const entries = await Promise.all(ARTIFACTS.map(async (key) => [
       key, (await readTextFile(`${directory}/${key}.md`, { on })) !== null,
     ]));
@@ -49,9 +52,27 @@ function panelVisible() {
   return Boolean(panel && !panel.hidden);
 }
 
+function loadSpacePanelState() {
+  let records = {};
+  try {
+    const stored = JSON.parse(localStorage.getItem(SPACE_PANEL_KEY) ?? "{}");
+    records = Object.fromEntries(Object.entries(stored).filter(([, visible]) => typeof visible === "boolean"));
+  } catch {
+    // 儲存空間不可用時仍保留本次執行的記錄。
+  }
+  return { records, spaceId: null, pending: null, action: null };
+}
+
+function allowsPanelWork(spaceId) {
+  if (!spaceId || !spacePanelState) return true;
+  if (spacePanelState.spaceId === spaceId) return spacePanelState.pending?.visible !== false;
+  return spacePanelState.records[spaceId] === true;
+}
+
 export default class SessionHubOpenSpec extends View {
   scope = null;
   project = null;
+  source = "cli";
   error = null;
   tab = "list";
   selected = null;
@@ -59,6 +80,31 @@ export default class SessionHubOpenSpec extends View {
   writing = new Set();
   notice = null;
   copyNotice = null;
+
+  syncPanel(panel, cx) {
+    if (!panel || checking()) return;
+    const space = spaces().find((item) => item.active);
+    if (!space) return;
+    const previous = spacePanelState ?? loadSpacePanelState();
+    const next = syncSpacePanel(previous, space.id, panel.hidden, Date.now());
+    spacePanelState = next;
+    if (panel.hidden || !allowsPanelWork(space.id)) activePanel?.clearScope();
+    if (next.records !== previous.records) {
+      try {
+        localStorage.setItem(SPACE_PANEL_KEY, JSON.stringify(next.records));
+      } catch {
+        // 寫入失敗時仍保留記憶體狀態。
+      }
+    }
+    if (next.action && next !== previous) {
+      cx.spawn(async (task) => {
+        await task.sleep(0);
+        if (spacePanelState === next && spaces().some((item) => item.active && item.id === next.spaceId)) {
+          run(next.action, { id: PANEL_ID });
+        }
+      });
+    }
+  }
 
   copyCommand(command, cx) {
     let text = TEXT.copied;
@@ -84,27 +130,41 @@ export default class SessionHubOpenSpec extends View {
   updateProject(cx) {
     if (checking()) return;
     if (!panelVisible()) {
-      this.scope?.watch?.cancel();
-      this.scope = null;
+      this.clearScope();
       return;
     }
     const space = spaces().find((item) => item.active);
+    if (!allowsPanelWork(space?.id)) {
+      this.clearScope();
+      return;
+    }
     const focus = focused();
     const cwd = (focus?.space === space?.id && focus?.cwd) || space?.folder;
     const on = space?.machine ?? null;
-    const key = JSON.stringify([cwd, on]);
+    const spaceId = space?.id;
+    const key = JSON.stringify([cwd, on, spaceId]);
     if (key === this.scope?.key) return;
     const cache = this.cache ??= getProjectCache();
     const rootKey = cache.rootKey(cwd, on);
-    if (rootKey && rootKey === this.scope?.rootKey) {
+    const currentSnapshot = this.scope?.snapshot;
+    const match = snapshotProject(currentSnapshot, cwd, on, Date.now());
+    const sameSourceRoot = match
+      ? this.source === "snapshot" && sameProjectRoot(match.root, this.project?.root)
+      : this.source === "cli" && rootKey && rootKey === this.scope?.rootKey;
+    if (sameSourceRoot && spaceId === this.scope?.spaceId) {
       this.scope.key = key;
       this.scope.cwd = cwd;
       return;
     }
-    this.scope?.watch?.cancel();
-    const scope = { key, cwd, on, rootKey, watch: null, loading: false, pending: false };
+    this.clearScope();
+    const snapshotPath = !on && props()?.snapshotPath ? normalizePath(props().snapshotPath) : null;
+    const scope = {
+      key, cwd, on, spaceId, rootKey, snapshotPath, snapshot: null, watch: null, snapshotWatch: null,
+      loading: false, pending: false, progress: new Map(),
+    };
     this.scope = scope;
     this.project = cache.get(cwd, on);
+    this.source = "cli";
     this.error = null;
     this.tab = "list";
     this.selected = null;
@@ -118,20 +178,98 @@ export default class SessionHubOpenSpec extends View {
     cx.spawn(async (task) => {
       // spawn 會同步執行到第一次 await；等這次 render 結束後才能通知重繪。
       await task.sleep(0);
+      if (scope.snapshotPath && this.isActive(scope)) {
+        this.armSnapshotWatch(scope);
+        await this.readSnapshot(scope);
+        if (this.isActive(scope)) task.spawn((watchTask) => this.watchSnapshot(scope, watchTask));
+      }
       await this.reload(scope, task);
       await this.watchProject(scope, task);
     });
   }
 
+  clearScope() {
+    const scope = this.scope;
+    this.scope = null;
+    scope?.watch?.cancel();
+    scope?.snapshotWatch?.cancel();
+  }
+
+  close() {
+    this.clearScope();
+    if (activePanel === this) activePanel = null;
+  }
+
   isActive(scope) {
-    return Boolean(scope && this.scope === scope && panelVisible());
+    return Boolean(scope && this.scope === scope && panelVisible()
+      && allowsPanelWork(scope.spaceId)
+      && (!scope.spaceId || spaces().some((space) => space.active && space.id === scope.spaceId)));
+  }
+
+  armSnapshotWatch(scope) {
+    const dir = scope.snapshotPath.slice(0, scope.snapshotPath.lastIndexOf("/"));
+    try {
+      scope.snapshotWatch ??= watchFolder(dir);
+    } catch {
+      // 快照目錄尚未建立時由保險計時重試。
+    }
+    return dir;
+  }
+
+  async readSnapshot(scope) {
+    const revision = (scope.snapshotRevision ?? 0) + 1;
+    scope.snapshotRevision = revision;
+    let snapshot = null;
+    try {
+      snapshot = parseSnapshot(await readTextFile(scope.snapshotPath));
+    } catch {
+      // 檔案不存在或暫時無法讀取時可用 CLI。
+    }
+    if (this.isActive(scope) && scope.snapshotRevision === revision) scope.snapshot = snapshot;
+  }
+
+  async watchSnapshot(scope, task) {
+    try {
+      while (this.isActive(scope)) {
+        const now = Date.now();
+        const match = snapshotProject(scope.snapshot, scope.cwd, scope.on, now);
+        const wait = match ? Math.min(FALLBACK_MS, scope.snapshot.expiry - now) : FALLBACK_MS;
+        const timeout = task.sleep(wait).then(() => null);
+        while (this.isActive(scope)) {
+          const dir = this.armSnapshotWatch(scope);
+          const watch = scope.snapshotWatch;
+          const events = watch ? await Promise.race([watch, timeout]).catch(() => []) : await timeout;
+          if (events === null) break;
+          watch.cancel();
+          scope.snapshotWatch = null;
+          if (!events.length) {
+            await timeout;
+            break;
+          }
+          if (events.some((path) => isSnapshotChange(path, scope.snapshotPath, dir))) {
+            this.armSnapshotWatch(scope);
+            break;
+          }
+        }
+        if (!this.isActive(scope)) break;
+        const hadMatch = this.source === "snapshot" || Boolean(match);
+        await this.readSnapshot(scope);
+        if (!this.isActive(scope)) break;
+        if (hadMatch || snapshotProject(scope.snapshot, scope.cwd, scope.on, Date.now())) {
+          task.spawn((refresh) => this.reload(scope, refresh, [], true));
+        }
+      }
+    } finally {
+      scope.snapshotWatch?.cancel();
+      scope.snapshotWatch = null;
+    }
   }
 
   async watchProject(scope, task) {
     let fallback = task.sleep(FALLBACK_MS).then(() => null);
     try {
       while (this.isActive(scope)) {
-        const dir = this.project?.root && `${normalizePath(this.project.root)}/openspec/changes`;
+        const dir = this.project?.root && changesDirectory(this.project.root);
         let events = null;
         try {
           if (dir && !scope.on) {
@@ -141,7 +279,7 @@ export default class SessionHubOpenSpec extends View {
               scope.watch.cancel();
               scope.watch = null;
               if (events.length === 0 && this.isActive(scope)) {
-                const currentDir = this.project?.root && `${normalizePath(this.project.root)}/openspec/changes`;
+                const currentDir = this.project?.root && changesDirectory(this.project.root);
                 if (currentDir !== dir) continue;
                 events = await fallback;
               }
@@ -157,7 +295,16 @@ export default class SessionHubOpenSpec extends View {
         if (!this.isActive(scope)) break;
         if (events === null) fallback = task.sleep(FALLBACK_MS).then(() => null);
         // 監看不等待 CLI；讀取期間收到的事件會要求補跑一次。
-        task.spawn((refresh) => this.reload(scope, refresh, events, true));
+        if (this.source === "snapshot") {
+          if (this.tab === "view" && shouldRefreshArtifact(events, dir, this.selected?.name)) {
+            task.spawn(async (refresh) => {
+              await this.readArtifact(this.selected, scope);
+              if (this.isActive(scope)) refresh.notify();
+            });
+          }
+        } else {
+          task.spawn((refresh) => this.reload(scope, refresh, events, true));
+        }
       }
     } finally {
       scope.watch?.cancel();
@@ -169,7 +316,10 @@ export default class SessionHubOpenSpec extends View {
   async reload(scope, task, events = null, queue = false) {
     if (!scope?.cwd || !this.isActive(scope)) return;
     if (scope.loading) {
-      if (queue) scope.pending = true;
+      if (queue) {
+        scope.pending = true;
+        if (events === null || events.length) scope.pendingArtifact = true;
+      }
       return;
     }
     scope.loading = true;
@@ -178,17 +328,27 @@ export default class SessionHubOpenSpec extends View {
       do {
         scope.pending = false;
         try {
-          const cache = this.cache ??= getProjectCache();
           const { cwd, on } = scope;
-          const project = await cache.load(cwd, on, () => loadProject(cwd, on));
+          let project = snapshotProject(scope.snapshot, cwd, on, Date.now());
+          let source = "snapshot";
+          if (!project) {
+            const cache = this.cache ??= getProjectCache();
+            const scanned = await cache.load(cwd, on, () => loadProject(cwd, on));
+            project = snapshotProject(scope.snapshot, cwd, on, Date.now());
+            if (!project) {
+              project = scanned;
+              source = "cli";
+              scope.rootKey = scanned.root ? cache.rootKey(scanned.root, on) : null;
+            }
+          }
           if (!this.isActive(scope)) return;
-          scope.rootKey = project.root ? cache.rootKey(project.root, on) : null;
-          await this.applyProject(project, scope, events);
+          await this.applyProject(project, scope, events, source);
           this.error = null;
         } catch {
           if (this.isActive(scope)) this.error = this.project?.root ? TEXT.reloadFailed : TEXT.noCli;
         }
-        events = null;
+        events = scope.pendingArtifact ? null : [];
+        scope.pendingArtifact = false;
       } while (scope.pending && this.isActive(scope));
     } finally {
       scope.loading = false;
@@ -196,8 +356,22 @@ export default class SessionHubOpenSpec extends View {
     }
   }
 
-  async applyProject(project, scope, events) {
-    const sameRoot = project.root === this.project?.root;
+  async applyProject(project, scope, events, source) {
+    const sameRoot = sameProjectRoot(project.root, this.project?.root);
+    if (!sameRoot) scope.progress?.clear();
+    if (source === "snapshot" && scope.progress?.size) {
+      project = { ...project, changes: project.changes.map((change) => {
+        const progress = scope.progress.get(change.name);
+        if (!progress) return change;
+        if (change.lastModified !== progress.previousModified
+          || (change.completedTasks === progress.completedTasks && change.totalTasks === progress.totalTasks)) {
+          scope.progress.delete(change.name);
+          return change;
+        }
+        return { ...change, completedTasks: progress.completedTasks, totalTasks: progress.totalTasks };
+      }) };
+    }
+    this.source = source;
     this.project = project;
     if (!sameRoot) scope.watch?.cancel();
     this.selected = sameRoot && this.selected
@@ -208,12 +382,14 @@ export default class SessionHubOpenSpec extends View {
       this.tab = "list";
       return;
     }
-    const dir = `${normalizePath(project.root)}/openspec/changes`;
-    if (this.tab === "view" && shouldRefreshArtifact(events, dir, this.selected.name)) {
+    const dir = changesDirectory(project.root);
+    if (this.tab === "view") {
       const key = this.artifact?.key;
       if (!key || !this.selected.artifacts[key]) {
         const next = defaultArtifact(this.selected.artifacts);
         this.artifact = next ? { key: next, source: null, loading: true, error: null } : null;
+      } else if (!shouldRefreshArtifact(events, dir, this.selected.name)) {
+        return;
       }
       await this.readArtifact(this.selected, scope);
     }
@@ -258,6 +434,17 @@ export default class SessionHubOpenSpec extends View {
       try {
         await writeTextFile(path, next.source, source);
         artifact.source = next.source;
+        if (this.isActive(scope) && this.source === "snapshot") {
+          const progress = countTaskProgress(next.source);
+          const current = this.project.changes.find((item) => item.name === change.name);
+          if (current) {
+            const updated = { ...current, ...progress };
+            scope.progress.set(change.name, { ...progress, previousModified: current.lastModified });
+            this.project = { ...this.project, changes: this.project.changes.map((item) => item === current ? updated : item) };
+            if (this.selected?.name === updated.name) this.selected = updated;
+          }
+          return;
+        }
       } catch (error) {
         if (this.scope !== scope) return;
         if (String(error).includes("The file changed outside Herdr.")) {
@@ -276,7 +463,7 @@ export default class SessionHubOpenSpec extends View {
         this.writing.delete(path);
         task.notify();
       }
-      await this.reload(scope, task, null, true);
+      if (this.source !== "snapshot") await this.reload(scope, task, null, true);
     });
   }
 
@@ -405,6 +592,7 @@ export default class SessionHubOpenSpec extends View {
   }
 
   renderPanel(cx) {
+    if (!checking()) activePanel = this;
     this.updateProject(cx);
     const colors = theme();
     const projectName = this.project?.root && normalizePath(this.project.root).split("/").at(-1);
@@ -414,19 +602,23 @@ export default class SessionHubOpenSpec extends View {
     return v_flex().size_full().min_h(0).bg(colors.chrome).text_color(colors.foreground).text_size(FONT_SIZE.body)
       .child(h_flex().flex_none().px(12).h(42).gap(8).items_center().border_b(1).border_color(colors.border)
         .child(div().flex_1().min_w(0).overflow_hidden().font_weight(650).child(projectName || TEXT.title))
+        .when(Boolean(projectName), (header) => header.child(div().flex_none().text_size(FONT_SIZE.detail)
+          .text_color(colors.muted).child(this.source === "snapshot" ? TEXT.snapshotSource : TEXT.cliSource)))
         .child(div().id("refresh-openspec").p(5).rounded(5).tooltip(TEXT.refresh)
           .text_color(loading ? colors.accent : colors.muted)
           .when(!loading && Boolean(this.scope?.cwd), (button) => button.cursor_pointer().hover((item) => item.bg(colors.hover))
             .on_click((_event, cx) => {
               const scope = this.scope;
-              cx.spawn((task) => this.reload(scope, task));
+              cx.spawn(async (task) => {
+                if (scope?.snapshotPath && this.isActive(scope)) await this.readSnapshot(scope);
+                await this.reload(scope, task, null, true);
+              });
             }))
           .child(refreshIcon))
         .child(div().id("close-openspec").px(8).py(4).rounded(5).cursor_pointer().text_color(colors.muted).tooltip(TEXT.close)
           .hover((button) => button.bg(colors.hover))
           .on_click(() => {
-            this.scope?.watch?.cancel();
-            this.scope = null;
+            this.clearScope();
             run("layout.hide", { id: PANEL_ID });
           })
           .child("×")))
@@ -444,6 +636,7 @@ export default class SessionHubOpenSpec extends View {
     if (props()?.role !== "toggle") return this.renderPanel(cx);
     const colors = theme();
     const panel = findNode(layout(), PANEL_ID);
+    this.syncPanel(panel, cx);
     const selected = Boolean(panel && !panel.hidden);
     return h_flex().size_full().px(8).items_center().bg(colors.chrome)
       .child(h_flex().id("openspec-toggle").px(8).h(28).gap(6).rounded(5)

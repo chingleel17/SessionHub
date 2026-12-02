@@ -1,3 +1,7 @@
+function validChangeName(name) {
+  return typeof name === "string" && name && name !== "." && name !== ".." && !/[\\/:]/.test(name);
+}
+
 export function parseOpenSpecList(stdout) {
   const payload = JSON.parse(stdout);
   if (payload?.root === null && payload.status?.some((entry) => entry.code === "no_openspec_root")) {
@@ -7,8 +11,7 @@ export function parseOpenSpecList(stdout) {
     throw new Error("Invalid OpenSpec list output");
   }
   const changes = payload.changes
-    .filter((change) => !change?.archived && !change?.nested && typeof change?.name === "string"
-      && change.name && change.name !== "." && change.name !== ".." && !/[\\/:]/.test(change.name))
+    .filter((change) => !change?.archived && !change?.nested && validChangeName(change?.name))
     .sort((left, right) => (Date.parse(right.lastModified) || 0) - (Date.parse(left.lastModified) || 0));
   return { root: payload.root.path, changes };
 }
@@ -31,13 +34,105 @@ export function normalizePath(path) {
     .replace(/\/+$/, "");
 }
 
+function comparablePath(path) {
+  const normalized = normalizePath(path);
+  return /^(?:[a-z]:|\/\/)/i.test(normalized) ? normalized.toLowerCase() : normalized;
+}
+
+export function sameProjectRoot(left, right) {
+  return left && right ? comparablePath(left) === comparablePath(right) : left === right;
+}
+
+export function changesDirectory(root) {
+  return `${normalizePath(root)}/openspec/changes`;
+}
+
+export function parseSnapshot(source) {
+  try {
+    const snapshot = JSON.parse(source);
+    const expiry = Date.parse(snapshot?.generatedAt) + snapshot?.validitySecs * 1_000;
+    if (snapshot?.version !== 1 || typeof snapshot.generatedAt !== "string"
+      || !Number.isSafeInteger(snapshot.validitySecs) || snapshot.validitySecs <= 0
+      || !Number.isSafeInteger(expiry) || !Array.isArray(snapshot.projects)) return null;
+    const projects = snapshot.projects.map(({ root, changes }) => {
+      if (typeof root !== "string" || !/^(?:[a-z]:\/|\/)/i.test(root) || !Array.isArray(changes)) {
+        throw new Error("Invalid project");
+      }
+      return {
+        root,
+        changes: changes.map(({ name, completedTasks, totalTasks, hasProposal, hasDesign, hasTasks, lastModified }) => {
+          if (!validChangeName(name) || !Number.isSafeInteger(completedTasks) || completedTasks < 0
+            || !Number.isSafeInteger(totalTasks) || totalTasks < completedTasks
+            || [hasProposal, hasDesign, hasTasks].some((value) => typeof value !== "boolean")
+            || typeof lastModified !== "string" || !Number.isFinite(Date.parse(lastModified))) {
+            throw new Error("Invalid change");
+          }
+          return {
+            name, completedTasks, totalTasks, lastModified,
+            artifacts: { proposal: hasProposal, design: hasDesign, tasks: hasTasks },
+            directory: `${changesDirectory(root)}/${name}`,
+          };
+        }),
+      };
+    });
+    return { expiry, projects };
+  } catch {
+    return null;
+  }
+}
+
+export function snapshotProject(snapshot, cwd, on, now) {
+  if (!snapshot || snapshot.expiry <= now || !cwd || on !== null) return null;
+  const path = comparablePath(cwd);
+  let best = null;
+  let bestLength = -1;
+  for (const project of snapshot.projects) {
+    const root = comparablePath(project.root);
+    if (root.length > bestLength && (path === root || path.startsWith(`${root}/`))) {
+      best = project;
+      bestLength = root.length;
+    }
+  }
+  return best;
+}
+
+export function isSnapshotChange(changedPath, snapshotPath, directory) {
+  const changed = comparablePath(changedPath).replace(/^\.\//, "");
+  const target = comparablePath(snapshotPath);
+  const file = target.slice(target.lastIndexOf("/") + 1);
+  const relative = /^(?:[a-z]:|\/\/)/i.test(target) ? changed.toLowerCase() : changed;
+  return changed === target || changed === comparablePath(directory) || relative === file;
+}
+
+export function syncSpacePanel(state, spaceId, hidden, now) {
+  const visible = !hidden;
+  const { records, pending } = state;
+  const known = Object.hasOwn(records, spaceId);
+  if (spaceId !== state.spaceId) {
+    const desired = known ? records[spaceId] : state.spaceId === null && visible;
+    const action = desired === visible ? null : desired ? "layout.show" : "layout.hide";
+    return {
+      spaceId,
+      records: known ? records : { ...records, [spaceId]: desired },
+      pending: action ? { visible: desired, until: now + 1_000 } : null,
+      action,
+    };
+  }
+  if (pending && pending.visible !== visible && now < pending.until) return state;
+  return {
+    spaceId,
+    records: known && records[spaceId] === visible ? records : { ...records, [spaceId]: visible },
+    pending: null,
+    action: null,
+  };
+}
+
 const CACHE_KEY = "sessionhub-openspec-projects-v1";
 const CACHE_LIMIT = 32;
 const ALIAS_LIMIT = 128;
 
 function projectKey(path, on) {
-  const normalized = normalizePath(path);
-  return JSON.stringify([on ?? null, /^(?:[a-z]:|\/\/)/i.test(normalized) ? normalized.toLowerCase() : normalized]);
+  return JSON.stringify([on ?? null, comparablePath(path)]);
 }
 
 export class ProjectCache {
@@ -123,6 +218,19 @@ export function shouldRefreshArtifact(events, changesDir, selectedName) {
 
 const TASK_LINE = /^([ \t]*)- \[([ xX])\] (.*)$/;
 const FENCE_LINE = /^[ \t]*(`{3,}|~{3,})(.*)$/;
+const CLI_TASK_LINE = /^\s*(?:[-*+]|\d{1,9}[.)])\s*\[(?:\s*([^\]\s]?)\s*\](?![([])|\s+\])/;
+
+export function countTaskProgress(source) {
+  let totalTasks = 0;
+  let completedTasks = 0;
+  for (const line of source.split("\n")) {
+    const match = line.match(CLI_TASK_LINE);
+    if (!match) continue;
+    totalTasks += 1;
+    if (match[1]?.toLowerCase() === "x") completedTasks += 1;
+  }
+  return { completedTasks, totalTasks };
+}
 
 function* taskLines(lines) {
   let fence = null;
@@ -176,6 +284,8 @@ export const ARTIFACTS = ["proposal", "design", "tasks"];
 
 export const TEXT = {
   title: "OpenSpec",
+  snapshotSource: "SessionHub",
+  cliSource: "本機掃描",
   list: "列表",
   view: "檢視",
   refresh: "重新整理",

@@ -206,7 +206,7 @@ pub(crate) fn snapshot_file_path() -> Result<PathBuf, String> {
 }
 
 /// 原子寫入：先寫同目錄暫存檔再 rename，讀取端不會讀到半份資料。
-pub(crate) fn write_snapshot_atomic(path: &Path, file: &SnapshotFile) -> Result<(), String> {
+pub(crate) fn write_snapshot_atomic(path: &Path, file: &impl serde::Serialize) -> Result<(), String> {
     let dir = path
         .parent()
         .ok_or_else(|| "snapshot path has no parent directory".to_string())?;

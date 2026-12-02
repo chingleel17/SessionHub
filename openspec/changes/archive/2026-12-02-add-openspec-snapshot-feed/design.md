@@ -48,7 +48,8 @@
 
 ### D3：產生與監看
 
-- 每個專案以既有掃描只取 active changes 的摘要；tasks 計數使用與 OpenSpec CLI 相同的規則（`- [x]`／`- [ ]` 行，大小寫 x 皆算完成）。實作時以本 repo 的 change 對照 CLI 輸出建立測試，若現有 `parse_task_progress` 規則不同，以 CLI 為準調整並確認不影響 SessionHub 既有畫面。
+- 三個 active change 的既有計數與 CLI 相符（0/12、0/9、0/18），但 CLI 也接受 `1)`、`[]`、`[ x ]` 等格式，並排除緊接 `(` 或 `[` 的非空白連結標籤。快照與 Herdr 即時進度採用 CLI 的計數規則（含圍欄內的列，只有 `x`／`X` 算完成）；SessionHub 既有進度顯示與 Herdr 可互動任務列維持原本規則。
+- 快照計數與面板的勾選操作都以 change 根目錄的 `tasks.md` 為來源，對齊內建 `spec-driven` schema；CLI 的自訂 schema 可設定其他追蹤檔案或 glob，這些額外檔案不在快照計數範圍。
 - 監看：每個納入專案的 `openspec/changes/` 一個遞迴監看（`notify`），事件經去抖（約 500ms）只重掃該專案，再交給節流寫入（最小間隔 1 秒）。
 - 心跳：30 秒刷新 `generatedAt`；有效期 120 秒，與活動快照一致。
 - 寫入：重用 `write_snapshot_atomic` 的同目錄暫存檔 + rename 做法，檔名 `openspec-snapshot.json`，目錄與活動快照相同。
@@ -60,10 +61,31 @@
 - 解析專案：以聚焦 cwd 對快照 `root` 做前綴比對，取最長者；命中且未過期 → 來源 `sessionhub`，直接用其 changes；否則走既有 CLI 流程（含根目錄快取）。
 - 快照命中時仍以 `watchFolder(<root>/openspec/changes)` 監看正在檢視的 artifact，以便內容即時更新；列表改由快照驅動，不再因 changes 事件重跑 CLI。
 - `on` 不為 null（遠端機器）時一律走 CLI。
+- 面板隱藏時取消快照監看，與既有「隱藏時不讀取」一致；開關改為依 space 記憶後（D6），沒開面板的 space 完全不讀快照也不跑 CLI。
+- 快照解析失敗或 `version` 不是 1 → 視同沒有快照，走 CLI，不顯示錯誤。
+- 過期判斷不能只靠檔案事件：命中快照時以 `generatedAt + validitySecs` 排定一次重新判斷，到期仍未更新就切到 CLI（保留目前列表）。
+- 快照沒有 change 資料夾路徑，面板以 `<root>/openspec/changes/<name>` 組出 `directory`，與 CLI 來源共用後續流程。
+- 快照來源下勾選 task 成功後，以寫入後的內容重新計算該 change 的完成數與總數並更新列表（沿用面板既有的 task 解析），不跑 CLI；稍後的快照更新會覆蓋為相同數值。
+- 快照來源下的手動重新整理：重讀快照檔與檢視中的 artifact；重讀後不再命中才走 CLI。
 
 ### D5：來源標示
 
 - 標頭專案名稱旁顯示小型標籤「SessionHub」或「本機掃描」；文字放純邏輯模組常數。
+
+### D6：面板開關依 space 記憶
+
+- 現況：`openspec-panel` 是獨立欄位，以 `layout.toggle` 切換，版面節點的 `hidden` 為全域狀態，切 space 時沿用，等於一開全開、一關全關。
+- 做法比照 Herdr 內建 `tabs` mod 的 `syncPanel`：
+  - 由 `role: "toggle"` 的實例負責記憶（它常駐分頁列，面板隱藏時仍會 render；面板實例隱藏時不執行）。
+  - mod 的 `localStorage` 存 `{ [spaceId]: boolean }`；每次 render 比對目前 space 與 `openspec-panel` 的 `hidden`。
+  - 切換到另一個 space：有記錄就套用（`layout.show`／`layout.hide`），沒記錄視為隱藏。
+  - 啟動後第一次看到目前 space 且沒記錄：不改變顯示，只記錄目前狀態（升級時不突然關掉使用者正開著的面板）。
+  - 套用後約 1 秒內，若版面尚未反映目標狀態，不把舊狀態記成使用者選擇（與內建相同的 pending 處理）。
+  - 其餘情況下 `hidden` 改變（按鈕、面板關閉按鈕、指令）都記錄為目前 space 的狀態。
+- 只用 `layout.show`／`layout.hide`／`layout.toggle` 操作 `openspec-panel`，不碰內建 `panel` 欄位與 `tabs` mod 的記錄，兩者互不影響。
+- 已刪除的 space 記錄不清理（每筆只有一個布林值，與內建行為一致）。
+- 記憶邏輯（給定記錄、目前 space、目前 hidden、pending → 該做的動作與新記錄）抽成 `openspec.js` 的純函式，以 `bun test` 驗證。
+- 此項與 SessionHub 快照無相依，可先於快照工作實作。
 
 ## Risks / Trade-offs
 
@@ -75,4 +97,5 @@
 ## Migration Plan
 
 - 新增檔案與新 props，舊版面板忽略 `snapshotPath`；安裝器更新版面後新面板才使用快照。
+- 依 space 記憶的開關：升級後各 space 尚無記錄，啟動時的目前 space 沿用版面狀態，其他 space 第一次切入時為隱藏。
 - 回復：刪除快照檔不影響任何功能，面板自動退回 CLI。

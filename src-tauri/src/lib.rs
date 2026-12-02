@@ -479,6 +479,7 @@ pub fn run() {
                 .build(),
         )
         .manage(WatcherState::default())
+        .manage(commands::openspec_snapshot::OpenSpecFeed::default())
         .manage(std::sync::Arc::new(ScanCache::default()))
         .manage(HerdrTabState::default())
         .manage(DbState::new().expect("failed to init metadata db"))
@@ -538,6 +539,9 @@ pub fn run() {
                 }
             }
 
+            if let Err(error) = app.state::<commands::openspec_snapshot::OpenSpecFeed>().start() {
+                eprintln!("[openspec-snapshot] {error}");
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -658,8 +662,13 @@ pub fn run() {
             get_overlay_activity,
             get_activity_snapshot
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<commands::openspec_snapshot::OpenSpecFeed>().stop();
+            }
+        });
 }
 
 /// 跨測試模組共用的環境變數鎖：任何會改動行程層級 env（USERPROFILE / APPDATA /

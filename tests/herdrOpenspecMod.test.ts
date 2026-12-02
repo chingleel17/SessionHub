@@ -1,14 +1,129 @@
 import { describe, expect, mock, test } from "bun:test";
 import {
+  countTaskProgress,
   defaultArtifact,
   isChangePath,
+  isSnapshotChange,
   parseOpenSpecList,
+  parseSnapshot,
   ProjectCache,
   resolveChangeAction,
   shouldRefreshArtifact,
+  snapshotProject,
   splitTasks,
+  syncSpacePanel,
   toggleTask,
 } from "../integrations/herdr/sessionhub-openspec/openspec.js";
+
+const GENERATED_AT = "2026-12-02T08:00:00Z";
+const CHANGE = {
+  name: "sample", completedTasks: 0, totalTasks: 2,
+  hasProposal: true, hasDesign: false, hasTasks: true, lastModified: GENERATED_AT,
+};
+
+function snapshotJson(root = "D:/Repo", generatedAt = GENERATED_AT) {
+  return JSON.stringify({
+    version: 1, generatedAt, validitySecs: 120,
+    projects: [{ root, changes: [CHANGE] }, { root: `${root}/nested`, changes: [] }],
+  });
+}
+
+test("快照驗證格式、到期、遠端與最長 Windows 路徑前綴", () => {
+  const now = Date.parse(GENERATED_AT);
+  const snapshot = parseSnapshot(snapshotJson());
+  expect(snapshot?.expiry).toBe(now + 120_000);
+  expect(snapshotProject(snapshot, "d:\\REPO\\nested\\src", null, now)?.root).toBe("D:/Repo/nested");
+  expect(snapshotProject(snapshot, "d:\\REPO\\src", null, now)?.changes[0]).toMatchObject({
+    directory: "D:/Repo/openspec/changes/sample",
+    artifacts: { proposal: true, design: false, tasks: true },
+  });
+  expect(snapshotProject(snapshot, "D:/Repo2", null, now)).toBeNull();
+  expect(snapshotProject(snapshot, "D:/Repo", "remote", now)).toBeNull();
+  expect(snapshotProject(snapshot, "D:/Repo", null, now + 120_000)).toBeNull();
+  expect(parseSnapshot("broken")).toBeNull();
+  expect(parseSnapshot(snapshotJson().replace('"version":1', '"version":2'))).toBeNull();
+  expect(parseSnapshot(snapshotJson().replace('"name":"sample"', '"name":".."'))).toBeNull();
+  expect(parseSnapshot(snapshotJson().replace('"hasTasks":true', '"hasTasks":null'))).toBeNull();
+  expect(isSnapshotChange(String.raw`\\?\d:\data\OPENSPEC-SNAPSHOT.json`, "D:/Data/openspec-snapshot.json", "D:/Data")).toBe(true);
+  expect(isSnapshotChange("openspec-snapshot.json", "D:/Data/openspec-snapshot.json", "D:/Data")).toBe(true);
+  expect(isSnapshotChange("metadata.db", "D:/Data/openspec-snapshot.json", "D:/Data")).toBe(false);
+});
+
+test("即時進度按 CLI 計數，包括非互動格式和圍欄列", () => {
+  expect(countTaskProgress("- [x] A\n  1) [ X ] B\n+[] C\n* [~] D\n- [A](path)\n- [ ](note)\n```\n- [x] E\n```\n- [ ] F\n"))
+    .toEqual({ completedTasks: 3, totalTasks: 7 });
+});
+
+test("快照命中時不執行 CLI，勾選立即更新，過期後保留清單直到 CLI 完成", async () => {
+  const root = "D:/Repo";
+  let cliCalls = 0;
+  let cliDone!: () => void;
+  const waiting = new Promise<void>((resolve) => { cliDone = resolve; });
+  mockHerdr({
+    layout: () => ({ id: "openspec-panel" }),
+    exec: async () => {
+      cliCalls += 1;
+      await waiting;
+      return { stdout: JSON.stringify({ root: { path: root }, changes: [CHANGE] }) };
+    },
+    readTextFile: async () => "- [ ] Task A\n- [ ] Task B",
+    writeTextFile: async () => {},
+  });
+  const { default: Panel } = await import("../integrations/herdr/sessionhub-openspec/main.js");
+  const panel = new Panel();
+  const snapshot = parseSnapshot(snapshotJson(root, new Date().toISOString()))!;
+  const scope = {
+    key: root, cwd: root, on: null, watch: null, loading: false, pending: false, snapshot, progress: new Map(),
+  };
+  panel.scope = scope;
+  const task = { notify() {} };
+  await panel.reload(scope, task);
+  expect(panel.source).toBe("snapshot");
+  expect(cliCalls).toBe(0);
+  panel.selected = panel.project.changes[0];
+  panel.tab = "view";
+  const artifact = { key: "tasks", source: "- [ ] Task A\n- [ ] Task B" };
+  panel.artifact = artifact;
+  let write!: Promise<void>;
+  panel.writeTask(panel.selected, artifact, 0, {
+    ...task,
+    spawn(body: (context: typeof task) => Promise<void>) { write = body(task); },
+  });
+  await write;
+  expect(panel.selected?.completedTasks).toBe(1);
+  expect(cliCalls).toBe(0);
+  await panel.reload(scope, task, []);
+  expect(panel.project.changes[0].completedTasks).toBe(1);
+  snapshot.expiry = Date.now() - 1;
+  const fallback = panel.reload(scope, task);
+  await Promise.resolve();
+  expect(cliCalls).toBe(1);
+  expect(panel.project.changes[0].completedTasks).toBe(1);
+  cliDone();
+  await fallback;
+  expect(panel.source).toBe("cli");
+  expect(panel.project.changes[0].completedTasks).toBe(0);
+});
+
+test("space 各自記憶面板，切換期間不把尚未更新的版面寫回", () => {
+  const initial = { records: {}, spaceId: null, pending: null, action: null };
+  const a = syncSpacePanel(initial, "a", false, 0);
+  expect(a.records).toEqual({ a: true });
+  expect(a.action).toBeNull();
+  const b = syncSpacePanel(a, "b", false, 10);
+  expect(b.action).toBe("layout.hide");
+  expect(syncSpacePanel(b, "b", false, 100)).toBe(b);
+  const hidden = syncSpacePanel(b, "b", true, 110);
+  expect(hidden.pending).toBeNull();
+  const reopened = syncSpacePanel(hidden, "a", true, 120);
+  expect(reopened.action).toBe("layout.show");
+  expect(syncSpacePanel(reopened, "a", true, 150)).toBe(reopened);
+  const shown = syncSpacePanel(reopened, "a", false, 160);
+  const bOpened = syncSpacePanel(syncSpacePanel(shown, "b", false, 170), "b", true, 180);
+  const bClosed = syncSpacePanel(syncSpacePanel(bOpened, "b", false, 190), "b", true, 200);
+  expect(bClosed.records).toEqual({ a: true, b: false });
+  expect(syncSpacePanel({ ...initial, records: bClosed.records }, "a", true, 0).action).toBe("layout.show");
+});
 
 function mockHerdr(overrides: Record<string, unknown> = {}) {
   mock.module("gpui-kit", () => ({ View: class {}, div() {}, svg() {} }));
@@ -239,6 +354,7 @@ test("首次讀取離開 render；讀取期間再存檔仍會更新 tasks、列�
 
   const { default: Panel } = await import("../integrations/herdr/sessionhub-openspec/main.js");
   const startup = new Panel();
+  startup.cache = new ProjectCache();
   let inRender = true;
   let finishStartup!: Promise<void>;
   readingFails = true;

@@ -276,7 +276,7 @@ fn wrap_tabs_block(node: &mut Value) {
     }
 }
 
-fn append_openspec_panel(node: &mut Value) -> bool {
+fn append_openspec_panel(node: &mut Value, snapshot_path: &str) -> bool {
     let row = node["type"] == "row";
     let Some(children) = node.get_mut("children").and_then(Value::as_array_mut) else {
         return false;
@@ -285,18 +285,24 @@ fn append_openspec_panel(node: &mut Value) -> bool {
         children.push(json!({
             "id": OPENSPEC_PANEL, "type": "column", "hidden": true,
             "size": { "px": 400 }, "min": 360, "max": 720,
-            "children": [{ "id": OPENSPEC_BLOCK, "type": "block", "content": { "mod": OPENSPEC_MOD } }]
+            "children": [{
+                "id": OPENSPEC_BLOCK, "type": "block",
+                "content": { "mod": OPENSPEC_MOD, "props": { "snapshotPath": snapshot_path } }
+            }]
         }));
         return true;
     }
-    children.iter_mut().any(append_openspec_panel)
+    children.iter_mut().any(|child| append_openspec_panel(child, snapshot_path))
 }
 
 fn build_layout(template: &[u8], snapshot_path: &Path) -> Result<Vec<u8>, String> {
     let mut layout: Value = serde_json::from_slice(template)
         .map_err(|error| format!("Invalid SessionHub layout template: {error}"))?;
-    let snapshot_path = snapshot_path.to_string_lossy().replace('\\', "/");
-    let count = replace_status_blocks(&mut layout, &snapshot_path);
+    let openspec_snapshot_path = super::openspec_snapshot::snapshot_path_for(snapshot_path)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let status_snapshot_path = snapshot_path.to_string_lossy().replace('\\', "/");
+    let count = replace_status_blocks(&mut layout, &status_snapshot_path);
     if count != 1 {
         return Err(format!(
             "Expected exactly one sessionhub-status or workspace-status block in the SessionHub layout template, found {count}."
@@ -320,7 +326,7 @@ fn build_layout(template: &[u8], snapshot_path: &Path) -> Result<Vec<u8>, String
             ));
         }
     }
-    if !append_openspec_panel(&mut layout) {
+    if !append_openspec_panel(&mut layout, &openspec_snapshot_path) {
         return Err("The Herdr workspace tab block must be inside a row.".into());
     }
     wrap_tabs_block(&mut layout);
@@ -692,6 +698,10 @@ mod tests {
         assert_eq!(panel["id"], OPENSPEC_PANEL);
         assert_eq!(panel["hidden"], true);
         assert_eq!(panel["children"][0]["content"]["mod"], OPENSPEC_MOD);
+        assert_eq!(
+            panel["children"][0]["content"]["props"]["snapshotPath"],
+            "C:/SessionHub/openspec-snapshot.json"
+        );
         for id in [TABS_ROW, OPENSPEC_TOGGLE, OPENSPEC_PANEL, OPENSPEC_BLOCK] {
             assert_eq!(
                 layout_nodes(&layout)
