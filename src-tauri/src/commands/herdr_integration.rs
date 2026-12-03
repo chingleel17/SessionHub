@@ -23,6 +23,8 @@ const TABS_ROW: &str = "tabs-row";
 const OPENSPEC_TOGGLE: &str = "openspec-toggle";
 const OPENSPEC_PANEL: &str = "openspec-panel";
 const OPENSPEC_BLOCK: &str = "openspec";
+/// sessionhub-status 以此角色繪製側欄底部，不是狀態列，不讀快照
+const FOOTER_ROLE: &str = "footer";
 const STATUS_FILES: &[(&str, &str)] = &[
     (
         "mod.json",
@@ -207,10 +209,14 @@ fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, String> {
 fn replace_status_blocks(node: &mut Value, snapshot_path: &str) -> usize {
     let mut count = 0;
     if let Some(content) = node.get_mut("content").and_then(Value::as_object_mut) {
-        if matches!(
-            content.get("mod").and_then(Value::as_str),
-            Some(MOD_NAME | "workspace-status")
-        ) {
+        let footer =
+            content.get("props").and_then(|props| props.get("role")) == Some(&json!(FOOTER_ROLE));
+        if !footer
+            && matches!(
+                content.get("mod").and_then(Value::as_str),
+                Some(MOD_NAME | "workspace-status")
+            )
+        {
             content.insert("mod".into(), json!(MOD_NAME));
             let props = content.entry("props").or_insert_with(|| json!({}));
             if !props.is_object() {
@@ -713,6 +719,19 @@ mod tests {
     }
 
     #[test]
+    fn template_footer_keeps_its_role_without_snapshot() {
+        let bytes = build_layout(LAYOUT_TEMPLATE.as_bytes(), Path::new("snapshot.json")).unwrap();
+        let layout: Value = serde_json::from_slice(&bytes).unwrap();
+        let footer = layout_nodes(&layout)
+            .find(|node| node["id"] == "sidebar-footer")
+            .unwrap();
+        assert_eq!(
+            footer["content"],
+            json!({"mod":MOD_NAME,"props":{"role":FOOTER_ROLE}})
+        );
+    }
+
+    #[test]
     fn refuses_invalid_json_and_non_unique_status_blocks() {
         let snapshot = Path::new("snapshot.json");
         assert!(build_layout(b"{", snapshot).is_err());
@@ -795,8 +814,9 @@ mod tests {
             assert!(layout_nodes(&layout).any(|node| node["content"]["mod"] == name));
         }
         let status = layout_nodes(&layout)
-            .find(|node| node["content"]["mod"] == MOD_NAME)
+            .find(|node| node["id"] == "status")
             .unwrap();
+        assert_eq!(status["content"]["mod"], MOD_NAME);
         assert_eq!(
             status["content"]["props"]["snapshotPath"],
             snapshot.to_string_lossy().replace('\\', "/")

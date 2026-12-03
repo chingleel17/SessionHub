@@ -394,7 +394,8 @@ fn get_opencode_v2_session_stats(
     drop(source);
     let fingerprint = opencode_v2_stats_fingerprint(max_updated_ms, count);
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let is_live = max_updated_ms > 0 && max_updated_ms <= now_ms && now_ms - max_updated_ms < 300_000;
+    let is_live =
+        max_updated_ms > 0 && max_updated_ms <= now_ms && now_ms - max_updated_ms < 300_000;
 
     if !is_live {
         if let Some((cached, mut stats)) = get_session_stats_cache(connection, session_id)? {

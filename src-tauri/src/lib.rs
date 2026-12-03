@@ -539,7 +539,10 @@ pub fn run() {
                 }
             }
 
-            if let Err(error) = app.state::<commands::openspec_snapshot::OpenSpecFeed>().start() {
+            if let Err(error) = app
+                .state::<commands::openspec_snapshot::OpenSpecFeed>()
+                .start()
+            {
                 eprintln!("[openspec-snapshot] {error}");
             }
             Ok(())
@@ -666,7 +669,8 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
-                app.state::<commands::openspec_snapshot::OpenSpecFeed>().stop();
+                app.state::<commands::openspec_snapshot::OpenSpecFeed>()
+                    .stop();
             }
         });
 }

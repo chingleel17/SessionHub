@@ -68,12 +68,12 @@
           "id": "sidebar-footer",
           "type": "block",
           "size": {
-            "px": 69
+            "px": 41
           },
           "content": {
-            "mod": "workspace-chrome",
+            "mod": "sessionhub-status",
             "props": {
-              "footer": true
+              "role": "footer"
             }
           }
         }

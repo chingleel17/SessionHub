@@ -41,7 +41,15 @@ const REQUIRED_V2_COLUMNS: &[(&str, &[&str])] = &[
     ),
     (
         "session_message",
-        &["id", "session_id", "type", "seq", "time_created", "time_updated", "data"],
+        &[
+            "id",
+            "session_id",
+            "type",
+            "seq",
+            "time_created",
+            "time_updated",
+            "data",
+        ],
     ),
     ("project", &["id", "worktree"]),
 ];
@@ -174,7 +182,9 @@ pub(crate) struct OpencodeV2SessionRow {
 }
 
 /// 於單一讀取快照內取得所有 V2 session。
-pub(crate) fn read_v2_sessions(connection: &Connection) -> Result<Vec<OpencodeV2SessionRow>, String> {
+pub(crate) fn read_v2_sessions(
+    connection: &Connection,
+) -> Result<Vec<OpencodeV2SessionRow>, String> {
     let snapshot = connection
         .unchecked_transaction()
         .map_err(|error| format!("failed to read OpenCode V2 snapshot: {error}"))?;
@@ -198,10 +208,16 @@ pub(crate) fn read_v2_sessions(connection: &Connection) -> Result<Vec<OpencodeV2
         .query_map([], |row| {
             Ok(OpencodeV2SessionRow {
                 id: row.get(0)?,
-                title: row.get::<_, Option<String>>(1)?.filter(|title| !title.trim().is_empty()),
+                title: row
+                    .get::<_, Option<String>>(1)?
+                    .filter(|title| !title.trim().is_empty()),
                 // 與 V1 相同，保留 OpenCode 記錄的原始路徑字串
-                directory: row.get::<_, Option<String>>(2)?.filter(|path| !path.is_empty()),
-                worktree: row.get::<_, Option<String>>(9)?.filter(|path| !path.is_empty()),
+                directory: row
+                    .get::<_, Option<String>>(2)?
+                    .filter(|path| !path.is_empty()),
+                worktree: row
+                    .get::<_, Option<String>>(9)?
+                    .filter(|path| !path.is_empty()),
                 created_ms: row.get(3)?,
                 updated_ms: row.get(4)?,
                 archived_ms: row.get(5)?,
@@ -294,9 +310,14 @@ pub(crate) struct OpencodeCliProbe {
 
 /// 解析 `opencode v2.3.2` 或 `1.19.6` 形式的主版號
 pub(crate) fn parse_opencode_major(version: &str) -> Option<u32> {
-    version
-        .split_whitespace()
-        .find_map(|token| token.trim_start_matches('v').split('.').next()?.parse().ok())
+    version.split_whitespace().find_map(|token| {
+        token
+            .trim_start_matches('v')
+            .split('.')
+            .next()?
+            .parse()
+            .ok()
+    })
 }
 
 /// 解析 `debug paths` 的 `db <路徑>` 行
@@ -360,7 +381,9 @@ pub(crate) fn read_v2_messages(
     session_id: &str,
 ) -> Result<Vec<OpencodeV2Message>, String> {
     let mut statement = connection
-        .prepare("SELECT id, type, data FROM session_message WHERE session_id = ?1 ORDER BY seq ASC")
+        .prepare(
+            "SELECT id, type, data FROM session_message WHERE session_id = ?1 ORDER BY seq ASC",
+        )
         .map_err(|error| format!("failed to prepare OpenCode V2 message query: {error}"))?;
     let rows = statement
         .query_map([session_id], |row| {
@@ -382,7 +405,10 @@ pub(crate) fn read_v2_messages(
     Ok(messages)
 }
 
-fn content_items<'a>(message: &'a OpencodeV2Message, kind: &'a str) -> impl Iterator<Item = &'a Value> {
+fn content_items<'a>(
+    message: &'a OpencodeV2Message,
+    kind: &'a str,
+) -> impl Iterator<Item = &'a Value> {
     message
         .data
         .get("content")
@@ -396,7 +422,12 @@ impl OpencodeV2Message {
     /// 使用者與助理的對話文字；工具輸入輸出與推理內容不列入。
     pub(crate) fn conversation_texts(&self) -> Vec<String> {
         let texts: Vec<&str> = match self.kind.as_str() {
-            MESSAGE_TYPE_USER => self.data.get("text").and_then(Value::as_str).into_iter().collect(),
+            MESSAGE_TYPE_USER => self
+                .data
+                .get("text")
+                .and_then(Value::as_str)
+                .into_iter()
+                .collect(),
             MESSAGE_TYPE_ASSISTANT => content_items(self, CONTENT_TYPE_TEXT)
                 .filter_map(|item| item.get("text").and_then(Value::as_str))
                 .collect(),
