@@ -8,8 +8,8 @@ use crate::db::read_session_meta;
 use crate::types::*;
 
 use super::opencode_v2::{
-    open_opencode_storage, open_opencode_v2, read_v2_messages, read_v2_sessions,
-    v2_max_cursor, v2_session_dir, v2_session_location, OpencodeStorage,
+    open_opencode_storage, open_opencode_v2, read_v2_messages, read_v2_sessions, v2_max_cursor,
+    v2_session_dir, v2_session_location, OpencodeStorage,
 };
 
 /// 將 unix timestamp（毫秒）轉換為 ISO 8601 字串
@@ -47,7 +47,12 @@ fn extract_opencode_v2_session_texts(opencode_root: &Path, session_id: &str) -> 
         return Vec::new();
     };
     read_v2_messages(&connection, session_id)
-        .map(|messages| messages.iter().flat_map(|message| message.conversation_texts()).collect())
+        .map(|messages| {
+            messages
+                .iter()
+                .flat_map(|message| message.conversation_texts())
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -144,7 +149,11 @@ fn scan_opencode_v2_sessions(
                 unix_ms_to_iso8601(row.created_ms),
                 unix_ms_to_iso8601(row.updated_ms),
                 row.archived_ms.is_some(),
-                summary_count(row.summary_additions, row.summary_deletions, row.summary_files),
+                summary_count(
+                    row.summary_additions,
+                    row.summary_deletions,
+                    row.summary_files,
+                ),
                 row.has_events,
             )
         })
@@ -546,12 +555,20 @@ pub(crate) fn scan_opencode_incremental_internal(
 ) -> Result<(), String> {
     match open_opencode_storage(opencode_root)? {
         OpencodeStorage::V2(connection) => {
-            cache.sessions =
-                scan_opencode_v2_sessions(opencode_root, &connection, show_archived, metadata_conn)?;
+            cache.sessions = scan_opencode_v2_sessions(
+                opencode_root,
+                &connection,
+                show_archived,
+                metadata_conn,
+            )?;
             cache.last_cursor = v2_max_cursor(&connection)?;
         }
         OpencodeStorage::V1(connection) => {
-            if cache.sessions.iter().any(|session| session.source_read_only) {
+            if cache
+                .sessions
+                .iter()
+                .any(|session| session.source_read_only)
+            {
                 cache.sessions = scan_opencode_v1_db_sessions(
                     opencode_root,
                     &connection,
@@ -581,7 +598,11 @@ pub(crate) fn scan_opencode_incremental_internal(
 
 fn v1_max_cursor(connection: &Connection) -> Result<i64, String> {
     connection
-        .query_row("SELECT COALESCE(MAX(time_updated), 0) FROM session", [], |row| row.get(0))
+        .query_row(
+            "SELECT COALESCE(MAX(time_updated), 0) FROM session",
+            [],
+            |row| row.get(0),
+        )
         .map_err(|error| format!("failed to query OpenCode db max cursor: {error}"))
 }
 

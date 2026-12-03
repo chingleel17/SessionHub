@@ -122,7 +122,8 @@ fn save_settings_command_internal(
         crate::app_setup::sync_autostart_registration(&app, &settings)
             .map_err(|error| format!("failed to sync launch on startup: {error}"))
     })?;
-    app.state::<super::openspec_snapshot::OpenSpecFeed>().refresh();
+    app.state::<super::openspec_snapshot::OpenSpecFeed>()
+        .refresh();
     if effects.automation {
         app.state::<crate::quota::reset_credit_automation::AutomationState>()
             .request_refresh();

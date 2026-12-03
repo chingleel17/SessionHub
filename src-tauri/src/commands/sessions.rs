@@ -1,20 +1,20 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use tauri::{Emitter, Manager};
 use tauri::State;
+use tauri::{Emitter, Manager};
 
 use crate::activity::get_session_activity_statuses_internal;
 use crate::db::{
     delete_session_meta_internal, load_sessions_cache_from_db, open_db_connection,
     upsert_session_meta_internal, DbState,
 };
+use crate::sessions::opencode_v2::ensure_session_source_writable;
 use crate::sessions::{
     apply_session_project_path_remaps, archive_session_internal, delete_empty_sessions_internal,
     delete_session_internal, directory_exists, extract_session_texts, find_session_by_cwd_internal,
     get_sessions_internal, open_terminal_internal, unarchive_session_internal,
 };
-use crate::sessions::opencode_v2::ensure_session_source_writable;
 use crate::settings::{load_settings_internal, resolve_copilot_root, resolve_opencode_root};
 use crate::stats::{
     backfill_missing_stats_internal, get_session_stats_internal, index_usage_batch_internal,
@@ -393,7 +393,9 @@ pub async fn get_sessions(
     })
     .await
     .map_err(|error| format!("failed to join sessions scan task: {error}"))??;
-    app_handle.state::<super::openspec_snapshot::OpenSpecFeed>().refresh();
+    app_handle
+        .state::<super::openspec_snapshot::OpenSpecFeed>()
+        .refresh();
 
     let sessions_for_indexing = sessions
         .sessions

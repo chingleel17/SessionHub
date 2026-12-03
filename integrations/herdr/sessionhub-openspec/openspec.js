@@ -284,8 +284,6 @@ export const ARTIFACTS = ["proposal", "design", "tasks"];
 
 export const TEXT = {
   title: "OpenSpec",
-  snapshotSource: "SessionHub",
-  cliSource: "本機掃描",
   list: "列表",
   view: "檢視",
   refresh: "重新整理",

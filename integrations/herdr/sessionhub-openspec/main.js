@@ -602,8 +602,6 @@ export default class SessionHubOpenSpec extends View {
     return v_flex().size_full().min_h(0).bg(colors.chrome).text_color(colors.foreground).text_size(FONT_SIZE.body)
       .child(h_flex().flex_none().px(12).h(42).gap(8).items_center().border_b(1).border_color(colors.border)
         .child(div().flex_1().min_w(0).overflow_hidden().font_weight(650).child(projectName || TEXT.title))
-        .when(Boolean(projectName), (header) => header.child(div().flex_none().text_size(FONT_SIZE.detail)
-          .text_color(colors.muted).child(this.source === "snapshot" ? TEXT.snapshotSource : TEXT.cliSource)))
         .child(div().id("refresh-openspec").p(5).rounded(5).tooltip(TEXT.refresh)
           .text_color(loading ? colors.accent : colors.muted)
           .when(!loading && Boolean(this.scope?.cwd), (button) => button.cursor_pointer().hover((item) => item.bg(colors.hover))

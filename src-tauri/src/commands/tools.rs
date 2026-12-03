@@ -246,7 +246,12 @@ const OPENCODE_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 /// 以 SessionHub 的環境探測終端將執行的 OpenCode CLI（版本與資料庫位置）
 fn probe_opencode_cli(cwd: &str) -> Result<OpencodeCliProbe, String> {
     let run = |args: &[&str]| {
-        let output = run_process("opencode", args, std::path::Path::new(cwd), OPENCODE_PROBE_TIMEOUT)?;
+        let output = run_process(
+            "opencode",
+            args,
+            std::path::Path::new(cwd),
+            OPENCODE_PROBE_TIMEOUT,
+        )?;
         if output.timed_out || output.exit_code != Some(0) {
             return Err(format!("opencode {} failed", args.join(" ")));
         }
@@ -268,8 +273,11 @@ pub(crate) fn resume_session_in_terminal_internal(
     let resume_cmd = resume_session_command(provider, session_id)?;
     let settings = load_settings_internal().ok();
     if provider == OPENCODE_PROVIDER {
-        let opencode_root =
-            resolve_opencode_root(settings.as_ref().map(|settings| settings.opencode_root.as_str()))?;
+        let opencode_root = resolve_opencode_root(
+            settings
+                .as_ref()
+                .map(|settings| settings.opencode_root.as_str()),
+        )?;
         verify_opencode_resume_source(&opencode_root, session_id, || probe_opencode_cli(cwd))?;
     }
     let launcher = settings

@@ -6,7 +6,9 @@ use rusqlite::Connection;
 use crate::db::{
     replace_usage_sessions_batch, update_usage_ingestion_status, usage_ingestion_state,
 };
-use crate::sessions::opencode_v2::{open_opencode_v2, v2_messages_fingerprint, v2_session_location};
+use crate::sessions::opencode_v2::{
+    open_opencode_v2, v2_messages_fingerprint, v2_session_location,
+};
 use crate::types::{AnalyticsCoverageStatus, SessionInfo, UsageIngestionStateRecord};
 
 use super::{
@@ -316,16 +318,22 @@ mod tests {
     use crate::db::init_db;
     use crate::types::SessionInfo;
 
-    use super::{index_usage_batch_internal, usage_source_fingerprint, MAX_USAGE_SESSIONS_PER_BATCH};
+    use super::{
+        index_usage_batch_internal, usage_source_fingerprint, MAX_USAGE_SESSIONS_PER_BATCH,
+    };
 
     #[test]
     fn opencode_v2_usage_fingerprint_follows_session_messages_not_db_file() {
-        use crate::sessions::opencode_v2::tests::{create_v2_fixture, unique_root, TEXT_SESSION, TOOL_SESSION};
+        use crate::sessions::opencode_v2::tests::{
+            create_v2_fixture, unique_root, TEXT_SESSION, TOOL_SESSION,
+        };
         use crate::sessions::opencode_v2::v2_session_dir;
 
         let root = unique_root("usage-fingerprint");
         let writer = create_v2_fixture(&root);
-        writer.execute_batch("PRAGMA journal_mode=WAL;").expect("enable WAL");
+        writer
+            .execute_batch("PRAGMA journal_mode=WAL;")
+            .expect("enable WAL");
         let text = v2_session_dir(&root, TEXT_SESSION);
         let tool = v2_session_dir(&root, TOOL_SESSION);
         let text_before = usage_source_fingerprint("opencode", &text).expect("text fingerprint");
@@ -337,8 +345,14 @@ mod tests {
                 [TEXT_SESSION],
             )
             .expect("update text session through WAL");
-        assert_ne!(usage_source_fingerprint("opencode", &text).expect("changed"), text_before);
-        assert_eq!(usage_source_fingerprint("opencode", &tool).expect("unchanged"), tool_before);
+        assert_ne!(
+            usage_source_fingerprint("opencode", &text).expect("changed"),
+            text_before
+        );
+        assert_eq!(
+            usage_source_fingerprint("opencode", &tool).expect("unchanged"),
+            tool_before
+        );
 
         drop(writer);
         fs::remove_file(root.join("opencode.db")).expect("remove db");

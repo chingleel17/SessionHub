@@ -1,6 +1,6 @@
 import { View, div, svg, PathBuilder } from "gpui-kit";
-import { h_flex } from "gpui-base";
-import { agents, keys, props, readTextFile, run, spaces, theme, watchFolder, window as appWindow } from "herdr";
+import { h_flex, v_flex } from "gpui-base";
+import { agents, keys, layout, props, readTextFile, run, spaces, theme, updates, watchFolder, window as appWindow } from "herdr";
 import { buildQuota, isSnapshotChange, PROVIDER_COLOR, QUOTA_STATE, toneOf, toForwardSlashes } from "./quota.js";
 
 /** 沒有檔案變動時的保險重讀間隔，用來及時判斷快照過期 */
@@ -9,6 +9,11 @@ const RING_SIZE = 14;
 const RING_STROKE = 2;
 
 const TONE_COLOR = { ok: "#f59e0b", warn: "#f97316", danger: "#ef4444" };
+
+/** layout 中以此角色放在側欄底部，只保留 Settings（取代內建 footer 的 Add machine） */
+const FOOTER_ROLE = "footer";
+/** 側欄窄於此寬度時，內建 mod 改畫成只有圖示的 rail */
+const RAIL_WIDTH = 160;
 
 const sameQuota = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -37,6 +42,29 @@ function ring(used, track) {
   return div().relative().flex_none().size(RING_SIZE)
     .child(layer(arcPath(1), track))
     .when(used > 0, (el) => el.child(layer(arcPath(used), TONE_COLOR[toneOf(used)])));
+}
+
+function sidebarWidth(node) {
+  if (node?.id === "sidebar") return node.size?.px;
+  for (const child of node?.children ?? []) {
+    const width = sidebarWidth(child);
+    if (width !== undefined) return width;
+  }
+  return undefined;
+}
+
+function footer() {
+  const t = theme();
+  const rail = (sidebarWidth(layout()) ?? Infinity) < RAIL_WIDTH;
+  const ready = div().size(6).rounded_full().bg(t.accent);
+  return v_flex().size_full().bg(t.chrome).border_t(1).border_color(t.border).px(8).pt(4).pb(8).text_size(13)
+    .when(rail, (el) => el.px(0).items_center())
+    .child(h_flex().id("settings").h(28).px(8).gap(9).items_center().rounded(8)
+      .when(rail, (el) => el.relative().w(32).px(0).justify_center().tooltip("Settings"))
+      .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).cursor_pointer()
+      .on_click(() => run("app.settings")).child(svg("mods/workspace-chrome/settings.svg").size(14))
+      .when(!rail, (el) => el.child("Settings"))
+      .when(Boolean(updates().app.ready), (el) => el.child(rail ? ready.absolute().top(5).right(6) : ready)));
 }
 
 function paletteHint() {
@@ -100,6 +128,7 @@ export default class SessionHubStatus extends View {
   }
 
   render() {
+    if (props()?.role === FOOTER_ROLE) return footer();
     const t = theme();
     const space = spaces().find((item) => item.active);
     const list = agents();

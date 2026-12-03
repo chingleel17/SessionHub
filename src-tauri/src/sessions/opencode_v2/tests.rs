@@ -63,7 +63,10 @@ fn v2_only_db_lists_sessions_with_original_metadata() {
     expected.sort_unstable();
     assert_eq!(ids(&sessions), expected);
 
-    let text = sessions.iter().find(|session| session.id == TEXT_SESSION).expect("text session");
+    let text = sessions
+        .iter()
+        .find(|session| session.id == TEXT_SESSION)
+        .expect("text session");
     assert_eq!(text.provider, OPENCODE_PROVIDER);
     assert_eq!(text.summary.as_deref(), Some("Fixture text"));
     assert_eq!(text.cwd.as_deref(), Some(FIXTURE_PROJECT_DIR));
@@ -76,7 +79,10 @@ fn v2_only_db_lists_sessions_with_original_metadata() {
     );
 
     // API 建立的空對話沒有標題也沒有訊息，仍需列出且不視為有內容。
-    let empty = sessions.iter().find(|session| session.id == EMPTY_SESSION).expect("empty session");
+    let empty = sessions
+        .iter()
+        .find(|session| session.id == EMPTY_SESSION)
+        .expect("empty session");
     assert_eq!(empty.summary, None);
     assert!(!empty.has_events);
 
@@ -96,7 +102,9 @@ fn empty_v2_db_is_a_valid_empty_list() {
         .execute_batch("DELETE FROM session_message; DELETE FROM session_v2;")
         .expect("clear sessions");
 
-    assert!(scan(&root, true).expect("empty V2 is not an error").is_empty());
+    assert!(scan(&root, true)
+        .expect("empty V2 is not an error")
+        .is_empty());
     fs::remove_dir_all(&root).ok();
 }
 
@@ -117,8 +125,11 @@ fn v2_takes_precedence_over_legacy_tables_and_json() {
         .expect("add legacy table");
     let json_dir = root.join("storage").join("session").join("project");
     fs::create_dir_all(&json_dir).expect("create json storage");
-    fs::write(json_dir.join("ses_legacy_json.json"), r#"{"id":"ses_legacy_json","title":"Legacy"}"#)
-        .expect("write legacy json");
+    fs::write(
+        json_dir.join("ses_legacy_json.json"),
+        r#"{"id":"ses_legacy_json","title":"Legacy"}"#,
+    )
+    .expect("write legacy json");
 
     // V2 清單為空時也不混入舊資料。
     assert!(scan(&root, true).expect("scan coexist").is_empty());
@@ -153,8 +164,11 @@ fn unknown_sqlite_falls_back_to_json_only_when_json_exists() {
 
     let json_dir = root.join("storage").join("session").join("project");
     fs::create_dir_all(&json_dir).expect("create json storage");
-    fs::write(json_dir.join("ses_json.json"), r#"{"id":"ses_json","title":"From JSON"}"#)
-        .expect("write json session");
+    fs::write(
+        json_dir.join("ses_json.json"),
+        r#"{"id":"ses_json","title":"From JSON"}"#,
+    )
+    .expect("write json session");
     let sessions = scan(&root, true).expect("fallback to JSON");
     assert_eq!(ids(&sessions), ["ses_json"]);
     assert!(!sessions[0].source_read_only);
@@ -166,8 +180,11 @@ fn missing_db_uses_json_storage_and_v1_db_is_unchanged() {
     let root = unique_root("fallback");
     let json_dir = root.join("storage").join("session").join("project");
     fs::create_dir_all(&json_dir).expect("create json storage");
-    fs::write(json_dir.join("ses_json.json"), r#"{"id":"ses_json","title":"From JSON"}"#)
-        .expect("write json session");
+    fs::write(
+        json_dir.join("ses_json.json"),
+        r#"{"id":"ses_json","title":"From JSON"}"#,
+    )
+    .expect("write json session");
     assert_eq!(ids(&scan(&root, true).expect("JSON scan")), ["ses_json"]);
 
     Connection::open(opencode_db_path(&root))
@@ -189,11 +206,17 @@ fn missing_db_uses_json_storage_and_v1_db_is_unchanged() {
     let sessions = scan(&root, true).expect("V1 scan");
     assert_eq!(ids(&sessions), ["ses_v1"]);
     assert!(!sessions[0].source_read_only);
-    assert!(sessions[0].session_dir.ends_with(&format!("message{}ses_v1", std::path::MAIN_SEPARATOR)));
+    assert!(sessions[0]
+        .session_dir
+        .ends_with(&format!("message{}ses_v1", std::path::MAIN_SEPARATOR)));
     fs::remove_dir_all(&root).ok();
 }
 
-fn incremental_scan(root: &Path, cache: &ScanCache, connection: &Connection) -> Result<Vec<SessionInfo>, Vec<&'static str>> {
+fn incremental_scan(
+    root: &Path,
+    cache: &ScanCache,
+    connection: &Connection,
+) -> Result<Vec<SessionInfo>, Vec<&'static str>> {
     let result = get_sessions_internal(
         None,
         Some(root.to_string_lossy().into_owned()),
@@ -230,22 +253,32 @@ fn incremental_scan_reconciles_v2_changes_through_wal() {
     let _guard = crate::shared_env_test_lock().lock().expect("lock");
     let root = unique_root("incremental");
     let writer = create_v2_fixture(&root);
-    writer.execute_batch("PRAGMA journal_mode=WAL;").expect("enable WAL");
+    writer
+        .execute_batch("PRAGMA journal_mode=WAL;")
+        .expect("enable WAL");
     let connection = metadata();
     let cache = ScanCache::default();
     let initial = incremental_scan(&root, &cache, &connection).expect("initial scan");
     assert_eq!(initial.len(), 3);
     let cursor: i64 = writer
-        .query_row("SELECT MAX(time_updated) FROM session_v2", [], |row| row.get(0))
+        .query_row("SELECT MAX(time_updated) FROM session_v2", [], |row| {
+            row.get(0)
+        })
         .expect("cursor");
 
     // 新增（游標同時間戳）、改名不推進時間、外部封存、刪除。
     clone_session(&writer, TEXT_SESSION, "ses_added_same_cursor", cursor);
     writer
-        .execute("UPDATE session_v2 SET title = 'Renamed' WHERE id = ?1", [TOOL_SESSION])
+        .execute(
+            "UPDATE session_v2 SET title = 'Renamed' WHERE id = ?1",
+            [TOOL_SESSION],
+        )
         .expect("rename");
     writer
-        .execute("UPDATE session_v2 SET time_archived = time_updated WHERE id = ?1", [TEXT_SESSION])
+        .execute(
+            "UPDATE session_v2 SET time_archived = time_updated WHERE id = ?1",
+            [TEXT_SESSION],
+        )
         .expect("archive");
     writer
         .execute("DELETE FROM session_v2 WHERE id = ?1", [EMPTY_SESSION])
@@ -256,7 +289,10 @@ fn incremental_scan_reconciles_v2_changes_through_wal() {
     let mut expected = vec!["ses_added_same_cursor", TOOL_SESSION];
     expected.sort_unstable();
     assert_eq!(ids(&updated), expected);
-    let renamed = updated.iter().find(|session| session.id == TOOL_SESSION).expect("renamed");
+    let renamed = updated
+        .iter()
+        .find(|session| session.id == TOOL_SESSION)
+        .expect("renamed");
     assert_eq!(renamed.summary.as_deref(), Some("Renamed"));
 
     // 讀取錯誤保留上次結果，修復後恢復增量對帳。
@@ -277,11 +313,17 @@ fn incremental_scan_reconciles_v2_changes_through_wal() {
     fs::rename(&backup, &db).expect("restore db");
     Connection::open(&db)
         .expect("reopen")
-        .execute("UPDATE session_v2 SET title = 'After recovery' WHERE id = ?1", [TOOL_SESSION])
+        .execute(
+            "UPDATE session_v2 SET title = 'After recovery' WHERE id = ?1",
+            [TOOL_SESSION],
+        )
         .expect("rename after recovery");
     let recovered = incremental_scan(&root, &cache, &connection).expect("recovered scan");
     assert_eq!(
-        recovered.iter().find(|session| session.id == TOOL_SESSION).and_then(|session| session.summary.as_deref()),
+        recovered
+            .iter()
+            .find(|session| session.id == TOOL_SESSION)
+            .and_then(|session| session.summary.as_deref()),
         Some("After recovery")
     );
     fs::remove_dir_all(&root).ok();
@@ -300,8 +342,16 @@ fn switching_root_or_format_rebuilds_opencode_cache() {
     clone_session_from_fixture(&writer, "ses_second_root");
     let connection = metadata();
     let cache = ScanCache::default();
-    assert_eq!(incremental_scan(&first, &cache, &connection).expect("first root").len(), 3);
-    assert_eq!(ids(&incremental_scan(&second, &cache, &connection).expect("second root")), ["ses_second_root"]);
+    assert_eq!(
+        incremental_scan(&first, &cache, &connection)
+            .expect("first root")
+            .len(),
+        3
+    );
+    assert_eq!(
+        ids(&incremental_scan(&second, &cache, &connection).expect("second root")),
+        ["ses_second_root"]
+    );
 
     // 同一根目錄由 V2 回退為 V1：V1 時間早於 V2 游標仍需完整列出，且不殘留 V2 項目。
     drop(writer);
@@ -343,21 +393,29 @@ fn clone_session_from_fixture(writer: &Connection, id: &str) {
 fn opencode_watcher_reports_v2_wal_writes() {
     let root = unique_root("watcher");
     let writer = create_v2_fixture(&root);
-    writer.execute_batch("PRAGMA journal_mode=WAL;").expect("enable WAL");
+    writer
+        .execute_batch("PRAGMA journal_mode=WAL;")
+        .expect("enable WAL");
     let (sender, receiver) = std::sync::mpsc::channel();
     let watcher = crate::watcher::create_opencode_source_watcher(&root, move || {
         let _ = sender.send(());
     })
     .expect("watch source");
     writer
-        .execute("UPDATE session_v2 SET title = 'From WAL' WHERE id = ?1", [TOOL_SESSION])
+        .execute(
+            "UPDATE session_v2 SET title = 'From WAL' WHERE id = ?1",
+            [TOOL_SESSION],
+        )
         .expect("write through WAL");
     receiver
         .recv_timeout(std::time::Duration::from_secs(6))
         .expect("watcher should report the WAL write");
     let sessions = scan(&root, false).expect("scan after WAL write");
     assert_eq!(
-        sessions.iter().find(|session| session.id == TOOL_SESSION).and_then(|session| session.summary.as_deref()),
+        sessions
+            .iter()
+            .find(|session| session.id == TOOL_SESSION)
+            .and_then(|session| session.summary.as_deref()),
         Some("From WAL")
     );
     drop(watcher);
@@ -366,7 +424,8 @@ fn opencode_watcher_reports_v2_wal_writes() {
 }
 
 fn search_texts(root: &Path, session_id: &str) -> String {
-    crate::sessions::extract_session_texts(OPENCODE_PROVIDER, &v2_session_dir(root, session_id)).join("\n")
+    crate::sessions::extract_session_texts(OPENCODE_PROVIDER, &v2_session_dir(root, session_id))
+        .join("\n")
 }
 
 fn source_state(root: &Path) -> Vec<(String, u64, Option<SystemTime>)> {
@@ -375,7 +434,11 @@ fn source_state(root: &Path) -> Vec<(String, u64, Option<SystemTime>)> {
         .flatten()
         .map(|entry| {
             let metadata = entry.metadata().expect("metadata");
-            (entry.file_name().to_string_lossy().to_string(), metadata.len(), metadata.modified().ok())
+            (
+                entry.file_name().to_string_lossy().to_string(),
+                metadata.len(),
+                metadata.modified().ok(),
+            )
         })
         .collect();
     state.sort();
@@ -405,7 +468,11 @@ fn search_reads_only_v2_conversation_text_without_parts() {
     assert!(!tool.contains("FIXTURE_TOOL_OUTPUT_LINE"), "{tool}");
 
     assert!(search_texts(&root, EMPTY_SESSION).is_empty());
-    assert_eq!(source_state(&root), before, "search must not write the V2 source");
+    assert_eq!(
+        source_state(&root),
+        before,
+        "search must not write the V2 source"
+    );
     fs::remove_dir_all(&root).ok();
 }
 
@@ -440,14 +507,18 @@ fn v2_stats_match_fixture_without_double_counting_session_totals() {
             |row| Ok((row.get::<_, i64>(0)? as u64, row.get::<_, i64>(1)? as u64)),
         )
         .expect("session totals");
-    assert_eq!((tool.input_tokens, tool.output_tokens), (session_input, session_output));
+    assert_eq!(
+        (tool.input_tokens, tool.output_tokens),
+        (session_input, session_output)
+    );
     assert_eq!((tool.input_tokens, tool.output_tokens), (460, 22));
     assert_eq!(tool.interaction_count, 1);
     assert_eq!(tool.tool_call_count, 1);
     assert_eq!(tool.tool_breakdown.get("read"), Some(&1));
 
-    let empty = crate::stats::calculate_opencode_session_stats(&v2_session_dir(&root, EMPTY_SESSION))
-        .expect("empty stats");
+    let empty =
+        crate::stats::calculate_opencode_session_stats(&v2_session_dir(&root, EMPTY_SESSION))
+            .expect("empty stats");
     assert_eq!(empty.interaction_count, 0);
     assert_eq!(empty.input_tokens, 0);
     fs::remove_dir_all(&root).ok();
@@ -457,12 +528,25 @@ fn v2_stats_match_fixture_without_double_counting_session_totals() {
 fn v2_usage_events_use_message_attribution_only() {
     let root = unique_root("usage");
     let writer = create_v2_fixture(&root);
-    let events = crate::stats::build_opencode_usage_events(&v2_session_dir(&root, TOOL_SESSION), TOOL_SESSION)
-        .expect("usage events");
+    let events = crate::stats::build_opencode_usage_events(
+        &v2_session_dir(&root, TOOL_SESSION),
+        TOOL_SESSION,
+    )
+    .expect("usage events");
     assert_eq!(events.len(), 2);
-    assert!(events.iter().all(|event| event.model.as_deref() == Some("probe")));
-    assert!(events.iter().all(|event| event.model_provider_id.as_deref() == Some("smoketest")));
-    assert_eq!(events.iter().filter_map(|event| event.input_tokens).sum::<i64>(), 460);
+    assert!(events
+        .iter()
+        .all(|event| event.model.as_deref() == Some("probe")));
+    assert!(events
+        .iter()
+        .all(|event| event.model_provider_id.as_deref() == Some("smoketest")));
+    assert_eq!(
+        events
+            .iter()
+            .filter_map(|event| event.input_tokens)
+            .sum::<i64>(),
+        460
+    );
 
     // 缺少模型者不歸屬特定模型；缺少時間者不猜測日期而略過。
     writer
@@ -476,8 +560,11 @@ fn v2_usage_events_use_message_attribution_only() {
             "
         ))
         .expect("insert unattributed messages");
-    let events = crate::stats::build_opencode_usage_events(&v2_session_dir(&root, TOOL_SESSION), TOOL_SESSION)
-        .expect("usage events");
+    let events = crate::stats::build_opencode_usage_events(
+        &v2_session_dir(&root, TOOL_SESSION),
+        TOOL_SESSION,
+    )
+    .expect("usage events");
     assert_eq!(events.len(), 3);
     let unattributed = events
         .iter()
@@ -485,7 +572,9 @@ fn v2_usage_events_use_message_attribution_only() {
         .expect("event without model");
     assert_eq!(unattributed.model.as_deref(), Some("unknown"));
     assert_eq!(unattributed.model_provider_id, None);
-    assert!(events.iter().all(|event| event.source_event_id != "msg_no_time"));
+    assert!(events
+        .iter()
+        .all(|event| event.source_event_id != "msg_no_time"));
     fs::remove_dir_all(&root).ok();
 }
 
@@ -496,8 +585,9 @@ fn v2_stats_cache_invalidates_after_message_changes_and_errors_are_not_zero() {
     age_messages(&writer);
     let connection = metadata();
     let session_dir = v2_session_dir(&root, TEXT_SESSION);
-    let first = crate::stats::get_opencode_session_stats_internal(&connection, &session_dir, TEXT_SESSION)
-        .expect("first stats");
+    let first =
+        crate::stats::get_opencode_session_stats_internal(&connection, &session_dir, TEXT_SESSION)
+            .expect("first stats");
     assert_eq!(first.interaction_count, 1);
     assert!(!first.is_live);
 
@@ -508,14 +598,23 @@ fn v2_stats_cache_invalidates_after_message_changes_and_errors_are_not_zero() {
             [TEXT_SESSION],
         )
         .expect("add message without advancing max time");
-    let second = crate::stats::get_opencode_session_stats_internal(&connection, &session_dir, TEXT_SESSION)
-        .expect("second stats");
-    assert_eq!(second.interaction_count, 2, "cache must be invalidated by the new message");
+    let second =
+        crate::stats::get_opencode_session_stats_internal(&connection, &session_dir, TEXT_SESSION)
+            .expect("second stats");
+    assert_eq!(
+        second.interaction_count, 2,
+        "cache must be invalidated by the new message"
+    );
 
     drop(writer);
     fs::remove_file(opencode_db_path(&root)).expect("remove db");
     fs::write(opencode_db_path(&root), b"not a sqlite database").expect("corrupt db");
-    assert!(crate::stats::get_opencode_session_stats_internal(&connection, &session_dir, TEXT_SESSION).is_err());
+    assert!(crate::stats::get_opencode_session_stats_internal(
+        &connection,
+        &session_dir,
+        TEXT_SESSION
+    )
+    .is_err());
     fs::remove_dir_all(&root).ok();
 }
 
@@ -540,7 +639,9 @@ fn opencode_cli_probe_output_is_parsed() {
     assert_eq!(parse_opencode_major("1.19.6"), Some(1));
     assert_eq!(parse_opencode_major("unknown"), None);
     assert_eq!(
-        parse_opencode_db_path(&debug_paths_output(Path::new("C:\\data\\opencode\\opencode.db"))),
+        parse_opencode_db_path(&debug_paths_output(Path::new(
+            "C:\\data\\opencode\\opencode.db"
+        ))),
         Some(PathBuf::from("C:\\data\\opencode\\opencode.db"))
     );
     assert_eq!(parse_opencode_db_path("data   C:\\x\ndbg   C:\\y\n"), None);
@@ -553,25 +654,42 @@ fn v2_resume_requires_existing_id_v2_cli_and_same_database() {
     let db = opencode_db_path(&root);
     let other = unique_root("resume-other");
 
-    assert_eq!(verify_opencode_resume_source(&root, TEXT_SESSION, || probe("opencode v2.3.2", &db)), Ok(()));
+    assert_eq!(
+        verify_opencode_resume_source(&root, TEXT_SESSION, || probe("opencode v2.3.2", &db)),
+        Ok(())
+    );
     // 路徑大小寫與分隔符不同仍視為同一個資料庫。
     let respelled = PathBuf::from(db.to_string_lossy().replace('\\', "/").to_uppercase());
-    assert_eq!(verify_opencode_resume_source(&root, TEXT_SESSION, || probe("opencode v2.3.2", &respelled)), Ok(()));
+    assert_eq!(
+        verify_opencode_resume_source(&root, TEXT_SESSION, || probe("opencode v2.3.2", &respelled)),
+        Ok(())
+    );
 
-    let missing = verify_opencode_resume_source(&root, "ses_missing", || -> Result<OpencodeCliProbe, String> {
-        panic!("missing ID must be rejected before probing the CLI")
-    });
+    let missing = verify_opencode_resume_source(
+        &root,
+        "ses_missing",
+        || -> Result<OpencodeCliProbe, String> {
+            panic!("missing ID must be rejected before probing the CLI")
+        },
+    );
     assert_eq!(missing, Err(RESUME_ERROR_SESSION_MISSING.to_string()));
     assert_eq!(
         verify_opencode_resume_source(&root, TEXT_SESSION, || probe("1.19.6", &db)),
         Err(RESUME_ERROR_CLI_MISMATCH.to_string())
     );
     assert_eq!(
-        verify_opencode_resume_source(&root, TEXT_SESSION, || Err("opencode not found".to_string())),
+        verify_opencode_resume_source(
+            &root,
+            TEXT_SESSION,
+            || Err("opencode not found".to_string())
+        ),
         Err(RESUME_ERROR_CLI_MISMATCH.to_string())
     );
     assert_eq!(
-        verify_opencode_resume_source(&root, TEXT_SESSION, || probe("opencode v2.3.2", &opencode_db_path(&other))),
+        verify_opencode_resume_source(&root, TEXT_SESSION, || probe(
+            "opencode v2.3.2",
+            &opencode_db_path(&other)
+        )),
         Err(RESUME_ERROR_SOURCE_MISMATCH.to_string())
     );
     assert_eq!(
@@ -596,16 +714,30 @@ fn v2_resume_requires_existing_id_v2_cli_and_same_database() {
 #[ignore = "需要隔離的 OpenCode 2.3.2 環境"]
 fn real_opencode_2_3_2_probe_matches_isolated_source() {
     let exe = std::env::var("SESSIONHUB_OPENCODE_V2_EXE").expect("SESSIONHUB_OPENCODE_V2_EXE");
-    let root = PathBuf::from(std::env::var("SESSIONHUB_OPENCODE_V2_ROOT").expect("SESSIONHUB_OPENCODE_V2_ROOT"));
-    let session_id = std::env::var("SESSIONHUB_OPENCODE_V2_SESSION").expect("SESSIONHUB_OPENCODE_V2_SESSION");
+    let root = PathBuf::from(
+        std::env::var("SESSIONHUB_OPENCODE_V2_ROOT").expect("SESSIONHUB_OPENCODE_V2_ROOT"),
+    );
+    let session_id =
+        std::env::var("SESSIONHUB_OPENCODE_V2_SESSION").expect("SESSIONHUB_OPENCODE_V2_SESSION");
     let real_probe = || {
         let run = |args: &[&str]| {
-            crate::resource_discovery::run_process(&exe, args, &root, std::time::Duration::from_secs(20))
-                .map(|output| output.stdout)
+            crate::resource_discovery::run_process(
+                &exe,
+                args,
+                &root,
+                std::time::Duration::from_secs(20),
+            )
+            .map(|output| output.stdout)
         };
-        Ok(OpencodeCliProbe { version: run(&["--version"])?, paths: run(&["debug", "paths"])? })
+        Ok(OpencodeCliProbe {
+            version: run(&["--version"])?,
+            paths: run(&["debug", "paths"])?,
+        })
     };
-    assert_eq!(verify_opencode_resume_source(&root, &session_id, real_probe), Ok(()));
+    assert_eq!(
+        verify_opencode_resume_source(&root, &session_id, real_probe),
+        Ok(())
+    );
     assert_eq!(
         verify_opencode_resume_source(&root, "ses_does_not_exist", real_probe),
         Err(RESUME_ERROR_SESSION_MISSING.to_string())
@@ -629,9 +761,17 @@ fn install_opencode_integration_into_isolated_profile() {
         profile.contains("sessionhub-isolated"),
         "refusing to install into a non-isolated profile: {profile}"
     );
-    let status = crate::provider::install_or_update_provider_integration(OPENCODE_PROVIDER, None, None, None)
-        .expect("install OpenCode integration");
-    println!("ISOLATED_INSTALL {}", serde_json::to_string(&status).expect("serialize status"));
+    let status = crate::provider::install_or_update_provider_integration(
+        OPENCODE_PROVIDER,
+        None,
+        None,
+        None,
+    )
+    .expect("install OpenCode integration");
+    println!(
+        "ISOLATED_INSTALL {}",
+        serde_json::to_string(&status).expect("serialize status")
+    );
     assert!(status.installed_version.is_some(), "{status:?}");
 }
 
@@ -641,16 +781,22 @@ fn install_opencode_integration_into_isolated_profile() {
 fn report_isolated_opencode_bridge_diagnostics() {
     let profile = std::env::var("USERPROFILE").expect("USERPROFILE");
     assert!(profile.contains("sessionhub-isolated"), "{profile}");
-    let status = crate::provider::recheck_provider_integration_status(OPENCODE_PROVIDER, None, None, None)
-        .expect("detect OpenCode integration");
-    println!("ISOLATED_STATUS {}", serde_json::to_string(&status).expect("serialize status"));
+    let status =
+        crate::provider::recheck_provider_integration_status(OPENCODE_PROVIDER, None, None, None)
+            .expect("detect OpenCode integration");
+    println!(
+        "ISOLATED_STATUS {}",
+        serde_json::to_string(&status).expect("serialize status")
+    );
 }
 
 /// 不依賴橋接：以 DB/WAL 監看觸發的同一條刷新路徑讀取實際 2.3.2 資料，確認新對話可見。
 #[test]
 #[ignore = "需要隔離的 OpenCode 2.3.2 資料"]
 fn isolated_v2_source_lists_expected_session_without_bridge() {
-    let root = PathBuf::from(std::env::var("SESSIONHUB_OPENCODE_V2_ROOT").expect("SESSIONHUB_OPENCODE_V2_ROOT"));
+    let root = PathBuf::from(
+        std::env::var("SESSIONHUB_OPENCODE_V2_ROOT").expect("SESSIONHUB_OPENCODE_V2_ROOT"),
+    );
     let title = std::env::var("SESSIONHUB_EXPECT_TITLE").expect("SESSIONHUB_EXPECT_TITLE");
     let connection = metadata();
     let cache = ScanCache::default();
@@ -659,14 +805,21 @@ fn isolated_v2_source_lists_expected_session_without_bridge() {
         .iter()
         .find(|session| session.summary.as_deref() == Some(title.as_str()))
         .unwrap_or_else(|| panic!("session titled {title} not found"));
-    println!("ISOLATED_SESSION {} has_events={}", found.id, found.has_events);
+    println!(
+        "ISOLATED_SESSION {} has_events={}",
+        found.id, found.has_events
+    );
     assert!(found.has_events && found.source_read_only);
 }
 
 fn source_bytes(root: &Path) -> Vec<(String, Vec<u8>)> {
     ["opencode.db", "opencode.db-wal"]
         .iter()
-        .filter_map(|name| fs::read(root.join(name)).ok().map(|bytes| (name.to_string(), bytes)))
+        .filter_map(|name| {
+            fs::read(root.join(name))
+                .ok()
+                .map(|bytes| (name.to_string(), bytes))
+        })
         .collect()
 }
 
@@ -677,20 +830,33 @@ fn source_bytes(root: &Path) -> Vec<(String, Vec<u8>)> {
 fn end_to_end_v1_and_v2_profiles_with_other_provider() {
     let _guard = crate::shared_env_test_lock().lock().expect("lock");
     let profiles = [
-        (std::env::var("SESSIONHUB_E2E_V1_ROOT").expect("SESSIONHUB_E2E_V1_ROOT"), false),
-        (std::env::var("SESSIONHUB_E2E_V2_ROOT").expect("SESSIONHUB_E2E_V2_ROOT"), true),
+        (
+            std::env::var("SESSIONHUB_E2E_V1_ROOT").expect("SESSIONHUB_E2E_V1_ROOT"),
+            false,
+        ),
+        (
+            std::env::var("SESSIONHUB_E2E_V2_ROOT").expect("SESSIONHUB_E2E_V2_ROOT"),
+            true,
+        ),
     ];
     let v2_exe = std::env::var("SESSIONHUB_E2E_V2_EXE").expect("SESSIONHUB_E2E_V2_EXE");
     let copilot = unique_root("e2e-copilot");
     let copilot_session = copilot.join("session-state").join("copilot-e2e");
     fs::create_dir_all(&copilot_session).expect("create copilot session");
-    fs::write(copilot_session.join("workspace.yaml"), "id: copilot-e2e\nsummary: Copilot E2E\n")
-        .expect("write workspace");
+    fs::write(
+        copilot_session.join("workspace.yaml"),
+        "id: copilot-e2e\nsummary: Copilot E2E\n",
+    )
+    .expect("write workspace");
 
     for (root, is_v2) in profiles {
         let root = PathBuf::from(root);
         let before = source_bytes(&root);
-        assert!(!before.is_empty(), "missing source db in {}", root.display());
+        assert!(
+            !before.is_empty(),
+            "missing source db in {}",
+            root.display()
+        );
         let connection = metadata();
         let cache = ScanCache::default();
         let scan = |force| {
@@ -710,46 +876,97 @@ fn end_to_end_v1_and_v2_profiles_with_other_provider() {
         };
 
         let full = scan(true);
-        assert!(full.failed_providers.is_empty(), "{:?}", full.failed_providers);
-        assert!(full.sessions.iter().any(|session| session.id == "copilot-e2e"), "Copilot is listed");
-        let opencode: Vec<_> = full.sessions.iter().filter(|session| session.provider == OPENCODE_PROVIDER).collect();
+        assert!(
+            full.failed_providers.is_empty(),
+            "{:?}",
+            full.failed_providers
+        );
+        assert!(
+            full.sessions
+                .iter()
+                .any(|session| session.id == "copilot-e2e"),
+            "Copilot is listed"
+        );
+        let opencode: Vec<_> = full
+            .sessions
+            .iter()
+            .filter(|session| session.provider == OPENCODE_PROVIDER)
+            .collect();
         assert!(!opencode.is_empty());
-        assert!(opencode.iter().all(|session| session.source_read_only == is_v2));
+        assert!(opencode
+            .iter()
+            .all(|session| session.source_read_only == is_v2));
 
         let searchable = opencode.iter().any(|session| {
-            crate::sessions::extract_session_texts(OPENCODE_PROVIDER, Path::new(&session.session_dir))
-                .iter()
-                .any(|text| text.contains("FIXTURE_TEXT_PROMPT"))
+            crate::sessions::extract_session_texts(
+                OPENCODE_PROVIDER,
+                Path::new(&session.session_dir),
+            )
+            .iter()
+            .any(|text| text.contains("FIXTURE_TEXT_PROMPT"))
         });
         assert!(searchable, "conversation text is searchable");
 
         let interactions: u32 = opencode
             .iter()
             .map(|session| {
-                crate::stats::get_opencode_session_stats_internal(&connection, Path::new(&session.session_dir), &session.id)
-                    .expect("stats")
-                    .interaction_count
+                crate::stats::get_opencode_session_stats_internal(
+                    &connection,
+                    Path::new(&session.session_dir),
+                    &session.id,
+                )
+                .expect("stats")
+                .interaction_count
             })
             .sum();
         assert!(interactions > 0, "stats are readable");
 
-        let mut full_ids: Vec<_> = full.sessions.iter().map(|session| session.id.clone()).collect();
-        let mut refreshed_ids: Vec<_> = scan(false).sessions.iter().map(|session| session.id.clone()).collect();
+        let mut full_ids: Vec<_> = full
+            .sessions
+            .iter()
+            .map(|session| session.id.clone())
+            .collect();
+        let mut refreshed_ids: Vec<_> = scan(false)
+            .sessions
+            .iter()
+            .map(|session| session.id.clone())
+            .collect();
         full_ids.sort();
         refreshed_ids.sort();
-        assert_eq!(refreshed_ids, full_ids, "incremental refresh matches the full scan");
+        assert_eq!(
+            refreshed_ids, full_ids,
+            "incremental refresh matches the full scan"
+        );
 
-        let resume_target = opencode.iter().find(|session| session.has_events).expect("resumable session");
+        let resume_target = opencode
+            .iter()
+            .find(|session| session.has_events)
+            .expect("resumable session");
         let probe = || {
             let run = |args: &[&str]| {
-                crate::resource_discovery::run_process(&v2_exe, args, &root, std::time::Duration::from_secs(20))
-                    .map(|output| output.stdout)
+                crate::resource_discovery::run_process(
+                    &v2_exe,
+                    args,
+                    &root,
+                    std::time::Duration::from_secs(20),
+                )
+                .map(|output| output.stdout)
             };
-            Ok(OpencodeCliProbe { version: run(&["--version"])?, paths: run(&["debug", "paths"])? })
+            Ok(OpencodeCliProbe {
+                version: run(&["--version"])?,
+                paths: run(&["debug", "paths"])?,
+            })
         };
-        assert_eq!(verify_opencode_resume_source(&root, &resume_target.id, probe), Ok(()));
+        assert_eq!(
+            verify_opencode_resume_source(&root, &resume_target.id, probe),
+            Ok(())
+        );
 
-        assert!(source_bytes(&root) == before, "SessionHub must not write {}", root.display());
+        assert!(
+            source_bytes(&root) == before,
+            "SessionHub must not write {}",
+            root.display()
+        );
         println!(
             "E2E {} v2={is_v2} opencode_sessions={} interactions={interactions}",
             root.display(),
@@ -785,19 +1002,35 @@ fn write_commands_reject_v2_sessions_and_keep_other_sources_writable() {
             Err(READ_ONLY_SOURCE_ERROR.to_string())
         );
     }
-    assert_eq!(ensure_session_source_writable(Some(&root), "copilot-session-uuid"), Ok(()));
+    assert_eq!(
+        ensure_session_source_writable(Some(&root), "copilot-session-uuid"),
+        Ok(())
+    );
     assert_eq!(ensure_session_source_writable(None, TEXT_SESSION), Ok(()));
     assert_eq!(
-        crate::sessions::write_plan_internal(&v2_session_dir(&root, TEXT_SESSION).to_string_lossy(), "plan"),
+        crate::sessions::write_plan_internal(
+            &v2_session_dir(&root, TEXT_SESSION).to_string_lossy(),
+            "plan"
+        ),
         Err(READ_ONLY_SOURCE_ERROR.to_string())
     );
-    assert!(!root.join("storage").exists(), "no plan directory is created in the V2 source");
+    assert!(
+        !root.join("storage").exists(),
+        "no plan directory is created in the V2 source"
+    );
 
     // V1 與舊 JSON 來源維持既有操作行為。
     let legacy = unique_root("write-guard-legacy");
     fs::create_dir_all(legacy.join("storage").join("session")).expect("create json storage");
-    assert_eq!(ensure_session_source_writable(Some(&legacy), TEXT_SESSION), Ok(()));
-    assert_eq!(source_state(&root), before, "guard must not write the V2 source");
+    assert_eq!(
+        ensure_session_source_writable(Some(&legacy), TEXT_SESSION),
+        Ok(())
+    );
+    assert_eq!(
+        source_state(&root),
+        before,
+        "guard must not write the V2 source"
+    );
     fs::remove_dir_all(&root).ok();
     fs::remove_dir_all(&legacy).ok();
 }
@@ -822,14 +1055,22 @@ fn mixed_empty_session_cleanup_only_deletes_copilot_and_keeps_v2_metadata_editab
     )
     .expect("edit V2 metadata");
 
-    let deleted = crate::sessions::delete_empty_sessions_internal(&copilot.to_string_lossy(), &connection)
-        .expect("delete empty sessions");
+    let deleted =
+        crate::sessions::delete_empty_sessions_internal(&copilot.to_string_lossy(), &connection)
+            .expect("delete empty sessions");
     assert_eq!(deleted, 1, "only the Copilot session is actually deleted");
     assert!(!empty.exists());
-    assert_eq!(source_state(&opencode), before, "V2 source must stay untouched");
+    assert_eq!(
+        source_state(&opencode),
+        before,
+        "V2 source must stay untouched"
+    );
 
     let sessions = scan_opencode_sessions_internal(&opencode, true, &connection).expect("scan V2");
-    let edited = sessions.iter().find(|session| session.id == EMPTY_SESSION).expect("V2 empty session");
+    let edited = sessions
+        .iter()
+        .find(|session| session.id == EMPTY_SESSION)
+        .expect("V2 empty session");
     assert_eq!(edited.notes.as_deref(), Some("note"));
     assert_eq!(edited.tags, ["tag"]);
     fs::remove_dir_all(&opencode).ok();
@@ -873,10 +1114,12 @@ fn unreadable_v2_keeps_last_successful_snapshot() {
             .len(),
         3
     );
-    assert!(load_sessions_cache_from_db(&connection, Some(OPENCODE_PROVIDER))
-        .expect("cached sessions")
-        .iter()
-        .all(|session| session.source_read_only));
+    assert!(
+        load_sessions_cache_from_db(&connection, Some(OPENCODE_PROVIDER))
+            .expect("cached sessions")
+            .iter()
+            .all(|session| session.source_read_only)
+    );
 
     fs::remove_file(&db).expect("remove corrupt db");
     fs::rename(&backup, &db).expect("restore db");
