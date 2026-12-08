@@ -22,7 +22,7 @@
 
 #### Scenario: 已安裝且為最新
 
-- **WHEN** 兩個 mod、縮圖與 App 內建版本一致，且已安裝的版面與主題分別符合內嵌範本轉換結果與內嵌主題
+- **WHEN** 所有 SessionHub 內建 mod、縮圖與 App 內建版本一致，且已安裝的版面與主題分別符合內嵌範本轉換結果與內嵌主題
 - **THEN** 狀態為「已安裝」
 
 #### Scenario: 需更新
@@ -38,12 +38,12 @@
 
 ### Requirement: 安裝與更新 Herdr 整合
 
-系統 SHALL 在使用者觸發安裝或更新時，安裝內建的兩個 mod、縮圖及 `sessionhub-dracula` 主題，並從內嵌的 SessionHub 版面範本產生 sessionhub 版面。系統 SHALL 保留範本的主題與其他 mod 設定，設定唯一狀態列的本機活動快照路徑，在唯一分頁列的左側加入 OpenSpec 切換按鈕，在工作區右側加入預設隱藏的 OpenSpec 面板，並設定版面縮圖。
+系統 SHALL 在使用者觸發安裝或更新時，安裝內建的 `sessionhub-status`、`sessionhub-openspec`、`sessionhub-spaces`、縮圖及 `sessionhub-dracula` 主題，並從內嵌的 SessionHub 版面範本產生 sessionhub 版面。系統 SHALL 保留範本的主題與其他 mod 設定，設定唯一狀態列的本機活動快照路徑，在唯一分頁列的左側加入 OpenSpec 切換按鈕，在工作區右側加入預設隱藏的 OpenSpec 面板，並設定版面縮圖。
 
 #### Scenario: 首次安裝
 
 - **WHEN** 狀態為「未安裝」且使用者按下安裝
-- **THEN** Herdr 設定資料夾中出現 SessionHub 狀態列 mod、OpenSpec 面板 mod、sessionhub 版面、縮圖與 `sessionhub-dracula` 主題
+- **THEN** Herdr 設定資料夾中出現 SessionHub 狀態列、OpenSpec 面板與 Spaces mod、sessionhub 版面、縮圖與 `sessionhub-dracula` 主題
 - **AND** 狀態變為「已安裝」
 
 #### Scenario: 更新既有安裝
@@ -79,9 +79,15 @@
 - **AND** 工作區右側有一個預設隱藏、可調整寬度的 OpenSpec 面板，位於 Files／Changes 面板之外
 - **AND** 按鈕與面板各只出現一次
 
+#### Scenario: 顯示 Spaces 狀態
+
+- **WHEN** SessionHub 版面顯示需要介入、出錯或完成的 Space
+- **THEN** Spaces 列保留右側狀態點，並分別以低飽和紅底或藍底標示需要介入／出錯與完成
+- **AND** 選中該列時加上細框，保留狀態底色
+
 ### Requirement: 只異動 SessionHub 擁有的檔案
 
-系統 SHALL 在安裝、更新與移除時，只異動 SessionHub 的兩個 mod 資料夾、sessionhub 版面與縮圖，以及內容符合內嵌版本的 `sessionhub-dracula` 主題。系統 SHALL 保留 Herdr 主版面及其他 mod、版面與主題。
+系統 SHALL 在安裝、更新與移除時，只異動 SessionHub 內建 mod 的資料夾、sessionhub 版面與縮圖，以及內容符合內嵌版本的 `sessionhub-dracula` 主題。系統 SHALL 保留 Herdr 主版面及其他 mod、版面與主題，包括使用者原有的 `spaces-compact`。
 
 #### Scenario: 安裝不影響主版面
 
@@ -97,7 +103,7 @@
 #### Scenario: 移除整合
 
 - **WHEN** 使用者按下移除
-- **THEN** SessionHub 狀態列 mod、OpenSpec 面板 mod、sessionhub 版面與縮圖被刪除；同名主題只有內容符合內嵌版本時才刪除
+- **THEN** SessionHub 狀態列、OpenSpec 面板與 Spaces mod、sessionhub 版面與縮圖被刪除；同名主題只有內容符合內嵌版本時才刪除
 - **AND** 狀態變為「未安裝」
 
 ### Requirement: 驗證安裝結果
