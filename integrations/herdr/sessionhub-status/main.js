@@ -7,6 +7,8 @@ import { buildQuota, isSnapshotChange, PROVIDER_COLOR, QUOTA_STATE, toneOf, toFo
 const FALLBACK_MS = 30_000;
 const RING_SIZE = 14;
 const RING_STROKE = 2;
+const RING_RADIUS = (RING_SIZE - RING_STROKE) / 2;
+const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
 const TONE_COLOR = { ok: "#f59e0b", warn: "#f97316", danger: "#ef4444" };
 
@@ -20,28 +22,26 @@ const sameQuota = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 /** 為 #rrggbb 加上透明度；其他格式原樣回傳 */
 const withAlpha = (color, alpha) => (/^#[0-9a-f]{6}$/i.test(color) ? `${color}${alpha}` : color);
 
-/** 從 12 點方向順時針畫出比例弧線；滿格時拆成兩個半圓 */
-function arcPath(used) {
-  const c = RING_SIZE / 2;
-  const r = (RING_SIZE - RING_STROKE) / 2;
-  const point = (ratio) => {
-    const angle = ratio * 2 * Math.PI;
-    return [c + r * Math.sin(angle), c - r * Math.cos(angle)];
-  };
-  const builder = PathBuilder.stroke(RING_STROKE).move_to(c, c - r);
-  if (used >= 0.999) {
-    builder.arc_to(r, r, 0, false, true, c, c + r).arc_to(r, r, 0, false, true, c, c - r);
-  } else {
-    builder.arc_to(r, r, 0, used > 0.5, true, ...point(used));
+/** 底環和進度共用圓形路徑，避免 Herdr 對齊端點到像素後算出不同的圓心。 */
+function ringPath(used) {
+  const center = RING_SIZE / 2;
+  const radius = RING_RADIUS;
+  const builder = PathBuilder.stroke(RING_STROKE)
+    .move_to(center, center - radius)
+    .arc_to(radius, radius, 0, false, true, center, center + radius)
+    .arc_to(radius, radius, 0, false, true, center, center - radius)
+    .close();
+  if (used < 1) {
+    builder.dash_array([used * RING_CIRCUMFERENCE, RING_CIRCUMFERENCE]);
   }
   return builder.build();
 }
 
 function ring(used, track) {
-  const layer = (path, color) => window.paint_path(path, color).absolute().top(0).left(0).size_full();
+  const layer = (ratio, color) => window.paint_path(ringPath(ratio), color).absolute().top(0).left(0).size_full();
   return div().relative().flex_none().size(RING_SIZE)
-    .child(layer(arcPath(1), track))
-    .when(used > 0, (el) => el.child(layer(arcPath(used), TONE_COLOR[toneOf(used)])));
+    .child(layer(1, track))
+    .when(Math.fround(used * RING_CIRCUMFERENCE) > 0, (el) => el.child(layer(used, TONE_COLOR[toneOf(used)])));
 }
 
 function sidebarWidth(node) {

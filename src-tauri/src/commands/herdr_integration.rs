@@ -13,6 +13,7 @@ use super::activity_snapshot::snapshot_file_path;
 
 const MOD_NAME: &str = "sessionhub-status";
 const OPENSPEC_MOD: &str = "sessionhub-openspec";
+const SPACES_MOD: &str = "sessionhub-spaces";
 const LAYOUT_NAME: &str = "sessionhub";
 const PREVIEW_PATH: &str = "layouts/sessionhub.svg";
 const LEGACY_MARKER: &str = ".sessionhub-install.json";
@@ -61,8 +62,25 @@ const OPENSPEC_FILES: &[(&str, &str)] = &[
         include_str!("../../../integrations/herdr/sessionhub-openspec/refresh.svg"),
     ),
 ];
-const MANAGED_MODS: [(&str, &[(&str, &str)]); 2] =
-    [(MOD_NAME, STATUS_FILES), (OPENSPEC_MOD, OPENSPEC_FILES)];
+const SPACES_FILES: &[(&str, &str)] = &[
+    (
+        "mod.json",
+        include_str!("../../../integrations/herdr/sessionhub-spaces/mod.json"),
+    ),
+    (
+        "main.js",
+        include_str!("../../../integrations/herdr/sessionhub-spaces/main.js"),
+    ),
+    (
+        "LICENSE",
+        include_str!("../../../integrations/herdr/sessionhub-spaces/LICENSE"),
+    ),
+];
+const MANAGED_MODS: [(&str, &[(&str, &str)]); 3] = [
+    (MOD_NAME, STATUS_FILES),
+    (OPENSPEC_MOD, OPENSPEC_FILES),
+    (SPACES_MOD, SPACES_FILES),
+];
 const PREVIEW: &str = include_str!("../../../integrations/herdr/layouts/sessionhub.svg");
 static INSTALL_LOCK: Mutex<()> = Mutex::new(());
 
@@ -782,7 +800,7 @@ mod tests {
         fs::create_dir(&paths.layouts).unwrap();
         let other_layout = paths.layouts.join("other.json");
         fs::write(&other_layout, "other layout").unwrap();
-        let other_mod = paths.mods.join("other");
+        let other_mod = paths.mods.join("spaces-compact");
         fs::create_dir_all(&other_mod).unwrap();
         fs::write(other_mod.join("main.js"), "other mod").unwrap();
         assert_eq!(state(), IntegrationState::NotInstalled);
@@ -805,12 +823,7 @@ mod tests {
         assert_eq!(fs::read(&paths.theme).unwrap(), THEME.as_bytes());
         let layout: Value = serde_json::from_slice(&fs::read(&paths.layout).unwrap()).unwrap();
         assert_eq!(layout["theme"], "sessionhub-dracula");
-        for name in [
-            "spaces-compact",
-            "agents-claude-mode",
-            MOD_NAME,
-            OPENSPEC_MOD,
-        ] {
+        for name in ["agents-claude-mode", MOD_NAME, OPENSPEC_MOD, SPACES_MOD] {
             assert!(layout_nodes(&layout).any(|node| node["content"]["mod"] == name));
         }
         let status = layout_nodes(&layout)
@@ -829,13 +842,13 @@ mod tests {
             assert!(layout_nodes(&layout).any(|node| node["id"] == id));
         }
         let openspec_mod = paths.mods.join(OPENSPEC_MOD);
-        for (file, expected) in OPENSPEC_FILES {
-            assert_eq!(
-                fs::read(openspec_mod.join(file)).unwrap(),
-                expected.as_bytes()
-            );
+        let spaces_mod = paths.mods.join(SPACES_MOD);
+        for (dir, (_, files)) in paths.mod_dirs.iter().zip(MANAGED_MODS) {
+            for (file, expected) in files {
+                assert_eq!(fs::read(dir.join(file)).unwrap(), expected.as_bytes());
+            }
         }
-        fs::remove_dir_all(&openspec_mod).unwrap();
+        fs::remove_dir_all(&spaces_mod).unwrap();
         assert_eq!(state(), IntegrationState::NeedsUpdate);
         install();
         assert_eq!(state(), IntegrationState::Installed);
@@ -844,6 +857,7 @@ mod tests {
             paths.mod_dir.join("quota.js"),
             paths.preview.clone(),
             openspec_mod.join("main.js"),
+            spaces_mod.join("main.js"),
             paths.layout.clone(),
         ] {
             fs::write(path, "modified").unwrap();
@@ -868,7 +882,7 @@ mod tests {
 
         uninstall_herdr_integration_internal(&home.0).unwrap();
         assert!(!paths.mod_dir.exists() && !paths.layout.exists() && !paths.preview.exists());
-        assert!(!openspec_mod.exists() && !paths.theme.exists());
+        assert!(!openspec_mod.exists() && !spaces_mod.exists() && !paths.theme.exists());
         assert_eq!(state(), IntegrationState::NotInstalled);
         assert_eq!(
             fs::read_to_string(main).unwrap(),
@@ -994,6 +1008,7 @@ mod tests {
         assert_eq!(result.verified, Verification::Failed);
         assert!(result.message.contains(MOD_NAME));
         assert!(result.message.contains(OPENSPEC_MOD));
+        assert!(result.message.contains(SPACES_MOD));
     }
 
     #[test]
