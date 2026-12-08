@@ -20,7 +20,7 @@ const TEMPLATE_SOURCE_BYTES: &[u8] = include_bytes!("../icons/128x128.png");
 const TEMPLATE_SIZE: u32 = 64;
 
 /// macOS 以 template image 呈現選單列圖示，顏色交由系統依外觀與桌布亮度決定
-pub(crate) const USE_TEMPLATE_ICON: bool = cfg!(target_os = "macos");
+const USE_TEMPLATE_ICON: bool = cfg!(target_os = "macos");
 
 /// template 繪製用：不透明黑
 const TEMPLATE_INK: Rgba<u8> = Rgba([0, 0, 0, 255]);
@@ -481,7 +481,7 @@ pub(crate) fn update_tray_from_cache(app: &AppHandle, settings: &AppSettings) {
 
     if let Ok(image) = tauri::image::Image::from_bytes(&png) {
         // macOS 需與 icon 一併設定 template 狀態，分開呼叫會造成閃爍
-        let _ = tray.set_icon_with_as_template(Some(image), USE_TEMPLATE_ICON);
+        let _ = tray.set_icon_templated(Some(image));
     }
 
     if hidden {
