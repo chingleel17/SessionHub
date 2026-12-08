@@ -5,6 +5,8 @@ on:
   workflow_run:
     workflows: [CI]
     types: [completed]
+    # 只在 Dependabot 分支的 CI 完成時觸發，避免 main 等分支產生大量 Skipped 紀錄
+    branches: ['dependabot/**']
 
 permissions:
   contents: write
