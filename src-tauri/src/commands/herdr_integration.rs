@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::ffi::OsString;
 use std::fs;
@@ -316,10 +317,12 @@ fn append_openspec_panel(node: &mut Value, snapshot_path: &str) -> bool {
         }));
         return true;
     }
-    children.iter_mut().any(|child| append_openspec_panel(child, snapshot_path))
+    children
+        .iter_mut()
+        .any(|child| append_openspec_panel(child, snapshot_path))
 }
 
-fn build_layout(template: &[u8], snapshot_path: &Path) -> Result<Vec<u8>, String> {
+fn build_layout(template: &[u8], snapshot_path: &Path) -> Result<Value, String> {
     let mut layout: Value = serde_json::from_slice(template)
         .map_err(|error| format!("Invalid SessionHub layout template: {error}"))?;
     let openspec_snapshot_path = super::openspec_snapshot::snapshot_path_for(snapshot_path)
@@ -355,9 +358,121 @@ fn build_layout(template: &[u8], snapshot_path: &Path) -> Result<Vec<u8>, String
     }
     wrap_tabs_block(&mut layout);
     layout["preview"] = json!(PREVIEW_PATH);
-    let mut bytes = serde_json::to_vec_pretty(&layout).map_err(|error| error.to_string())?;
-    bytes.push(b'\n');
-    Ok(bytes)
+    Ok(layout)
+}
+
+fn node_id(node: &Value) -> Option<&str> {
+    node["id"].as_str()
+}
+
+fn merge_layout(mut layout: Value, installed: &Value) -> Result<Value, String> {
+    let mut installed_nodes = HashMap::new();
+    for node in layout_nodes(installed) {
+        if let Some(id) = node_id(node) {
+            if installed_nodes.insert(id, node).is_some() {
+                return Err(format!("Duplicate Herdr layout node ID: {id}."));
+            }
+        }
+    }
+    let managed_ids = layout_nodes(&layout)
+        .filter_map(node_id)
+        .map(str::to_owned)
+        .collect();
+    merge_layout_children(&mut layout, &installed_nodes, &managed_ids)?;
+    Ok(layout)
+}
+
+fn merge_layout_children(
+    node: &mut Value,
+    installed_nodes: &HashMap<&str, &Value>,
+    managed_ids: &HashSet<String>,
+) -> Result<(), String> {
+    let installed_children = node_id(node)
+        .and_then(|id| installed_nodes.get(id))
+        .and_then(|installed| installed["children"].as_array());
+    let Some(children) = node.get_mut("children").and_then(Value::as_array_mut) else {
+        return Ok(());
+    };
+    for child in children.iter_mut() {
+        merge_layout_children(child, installed_nodes, managed_ids)?;
+    }
+    let Some(installed_children) = installed_children else {
+        return Ok(());
+    };
+
+    // 額外區塊跟著原本在它右側或下方的內建區塊，其餘內建區塊沿用新版範本順序。
+    let mut groups = vec![None; children.len()];
+    let mut pending = Vec::new();
+    for installed in installed_children {
+        let mut positions = Vec::new();
+        let Some(child) =
+            merge_layout_branch(installed, children, managed_ids, &mut positions, false)?
+        else {
+            continue;
+        };
+        pending.push(child);
+        if let Some(&first) = positions.first() {
+            if positions.windows(2).any(|pair| pair[0] + 1 != pair[1]) {
+                return Err(format!(
+                    "Herdr layout group {} conflicts with the new layout order.",
+                    node_id(installed).unwrap_or("(unnamed)")
+                ));
+            }
+            for &position in &positions {
+                groups[position] = Some(Vec::new());
+            }
+            groups[first] = Some(std::mem::take(&mut pending));
+        }
+    }
+    *children = std::mem::take(children)
+        .into_iter()
+        .zip(groups)
+        .flat_map(|(child, group)| group.unwrap_or_else(|| vec![child]))
+        .chain(pending)
+        .collect();
+    Ok(())
+}
+
+fn merge_layout_branch(
+    installed: &Value,
+    children: &[Value],
+    managed_ids: &HashSet<String>,
+    positions: &mut Vec<usize>,
+    wrapped: bool,
+) -> Result<Option<Value>, String> {
+    if let Some(id) = node_id(installed).filter(|id| managed_ids.contains(*id)) {
+        if let Some(position) = children.iter().position(|child| node_id(child) == Some(id)) {
+            positions.push(position);
+            let mut child = children[position].clone();
+            // 包裝區塊可以改變排列方向；內建子節點的原尺寸在此可能不適用。
+            if wrapped {
+                if let Some(size) = installed.get("size") {
+                    child["size"] = size.clone();
+                } else if let Some(fields) = child.as_object_mut() {
+                    fields.remove("size");
+                }
+            }
+            return Ok(Some(child));
+        }
+        if wrapped {
+            return Err(format!(
+                "Herdr layout group contains {id}, which moved in the new layout."
+            ));
+        }
+        // 範本已移動此內建區塊（例如舊版分頁列）；新版位置會依 ID 遞迴處理。
+        return Ok(None);
+    }
+    let mut branch = installed.clone();
+    if let Some(children_in_branch) = branch.get_mut("children").and_then(Value::as_array_mut) {
+        for child in children_in_branch {
+            if let Some(merged) =
+                merge_layout_branch(child, children, managed_ids, positions, true)?
+            {
+                *child = merged;
+            }
+        }
+    }
+    Ok(Some(branch))
 }
 
 fn matches_json(actual: &[u8], expected: &[u8]) -> bool {
@@ -392,12 +507,14 @@ fn integration_state(
     if read_optional(&paths.preview)?.as_deref() != Some(PREVIEW.as_bytes()) {
         return Ok(IntegrationState::NeedsUpdate);
     }
-    if !read_optional(&paths.theme)?.is_some_and(|theme| matches_json(&theme, THEME.as_bytes()))
-        || !matches_json(
-            &layout,
-            &build_layout(LAYOUT_TEMPLATE.as_bytes(), snapshot_path)?,
-        )
-    {
+    if !read_optional(&paths.theme)?.is_some_and(|theme| matches_json(&theme, THEME.as_bytes())) {
+        return Ok(IntegrationState::NeedsUpdate);
+    }
+    let expected = build_layout(LAYOUT_TEMPLATE.as_bytes(), snapshot_path)?;
+    let Ok(installed) = serde_json::from_slice::<Value>(&layout) else {
+        return Ok(IntegrationState::NeedsUpdate);
+    };
+    if !merge_layout(expected, &installed).is_ok_and(|merged| merged == installed) {
         return Ok(IntegrationState::NeedsUpdate);
     }
     Ok(IntegrationState::Installed)
@@ -459,7 +576,16 @@ fn write_integration_files(
         ));
     }
     paths.check_managed_paths()?;
-    let layout = build_layout(template, snapshot_path)?;
+    let mut layout = build_layout(template, snapshot_path)?;
+    let existing_layout = read_optional(&paths.layout)?;
+    if let Some(installed) = existing_layout
+        .as_deref()
+        .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
+    {
+        layout = merge_layout(layout, &installed)?;
+    }
+    let mut layout_bytes = serde_json::to_vec_pretty(&layout).map_err(|error| error.to_string())?;
+    layout_bytes.push(b'\n');
     let existing_theme = read_optional(&paths.theme)?;
     if existing_theme
         .as_ref()
@@ -498,7 +624,9 @@ fn write_integration_files(
         write_file(&paths.theme, THEME.as_bytes())?;
     }
     write_file(&paths.preview, PREVIEW.as_bytes())?;
-    write_file(&paths.layout, &layout)?;
+    if !existing_layout.is_some_and(|existing| matches_json(&existing, &layout_bytes)) {
+        write_file(&paths.layout, &layout_bytes)?;
+    }
     remove_file(&marker_path)?;
     Ok(())
 }
@@ -688,9 +816,8 @@ mod tests {
 
     #[test]
     fn builds_layout_with_status_preview_and_openspec_blocks() {
-        let bytes =
+        let layout =
             build_layout(MAIN.as_bytes(), Path::new(r"C:\SessionHub\activity.json")).unwrap();
-        let layout: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(layout["title"], "Herdr");
         assert_eq!(layout["preview"], PREVIEW_PATH);
         let content = &layout["children"][0]["children"][0]["content"];
@@ -738,8 +865,7 @@ mod tests {
 
     #[test]
     fn template_footer_keeps_its_role_without_snapshot() {
-        let bytes = build_layout(LAYOUT_TEMPLATE.as_bytes(), Path::new("snapshot.json")).unwrap();
-        let layout: Value = serde_json::from_slice(&bytes).unwrap();
+        let layout = build_layout(LAYOUT_TEMPLATE.as_bytes(), Path::new("snapshot.json")).unwrap();
         let footer = layout_nodes(&layout)
             .find(|node| node["id"] == "sidebar-footer")
             .unwrap();
@@ -893,6 +1019,101 @@ mod tests {
             fs::read_to_string(other_mod.join("main.js")).unwrap(),
             "other mod"
         );
+    }
+
+    #[test]
+    fn updates_managed_layout_without_removing_custom_mod_blocks() {
+        let home = TestHome::new("custom-layout");
+        let paths = IntegrationPaths::new(&home.0);
+        let snapshot = home.0.join("activity-snapshot.json");
+        let template = LAYOUT_TEMPLATE.as_bytes();
+        write_integration_files(&paths, template, &snapshot).unwrap();
+
+        let mut layout: Value = serde_json::from_slice(&fs::read(&paths.layout).unwrap()).unwrap();
+        let work_children = layout["children"][1]["children"].as_array_mut().unwrap();
+        let mut status = work_children.pop().unwrap();
+        status.as_object_mut().unwrap().remove("size");
+        let resume = json!({
+            "id": "agent-resume", "type": "block", "size": {"px": 170},
+            "content": {"mod": "agent-resume"}
+        });
+        work_children.push(json!({
+            "id": "status-row", "type": "row", "size": {"px": 28}, "resizable": false,
+            "children": [resume, status]
+        }));
+        let services = json!({
+            "id": "services", "type": "block", "size": {"px": 26},
+            "content": {"mod": "agent-proc-services", "props": {"compact": true}}
+        });
+        let sidebar = layout["children"][0]["children"].as_array_mut().unwrap();
+        sidebar.insert(sidebar.len() - 1, services.clone());
+        let custom_bytes = serde_json::to_vec(&layout).unwrap();
+        fs::write(&paths.layout, &custom_bytes).unwrap();
+        let third_party = paths.mods.join("agent-resume");
+        fs::create_dir(&third_party).unwrap();
+        let third_party_script = third_party.join("main.js");
+        fs::write(&third_party_script, "user-installed mod").unwrap();
+
+        assert_eq!(
+            integration_state(&paths, &snapshot).unwrap(),
+            IntegrationState::Installed
+        );
+        write_integration_files(&paths, template, &snapshot).unwrap();
+        assert_eq!(fs::read(&paths.layout).unwrap(), custom_bytes);
+
+        let new_snapshot = home.0.join("new").join("activity-snapshot.json");
+        fs::write(paths.mod_dir.join("main.js"), "outdated").unwrap();
+        assert_eq!(
+            integration_state(&paths, &new_snapshot).unwrap(),
+            IntegrationState::NeedsUpdate
+        );
+        write_integration_files(&paths, template, &new_snapshot).unwrap();
+        let updated: Value = serde_json::from_slice(&fs::read(&paths.layout).unwrap()).unwrap();
+        let row = &updated["children"][1]["children"][2];
+        assert_eq!(row["id"], "status-row");
+        assert_eq!(row["size"], json!({"px": 28}));
+        assert_eq!(row["children"][0], resume);
+        let status = &row["children"][1];
+        assert_eq!(status["id"], "status");
+        assert!(status.get("size").is_none());
+        assert_eq!(
+            status["content"]["props"]["snapshotPath"],
+            new_snapshot.to_string_lossy().replace('\\', "/")
+        );
+        assert_eq!(updated["children"][0]["children"][2], services);
+        assert_eq!(
+            fs::read_to_string(third_party_script).unwrap(),
+            "user-installed mod"
+        );
+        assert_eq!(
+            integration_state(&paths, &new_snapshot).unwrap(),
+            IntegrationState::Installed
+        );
+    }
+
+    #[test]
+    fn rejects_ambiguous_custom_layout_before_writing_managed_files() {
+        let home = TestHome::new("custom-layout-conflict");
+        let paths = IntegrationPaths::new(&home.0);
+        let snapshot = home.0.join("activity-snapshot.json");
+        let template = LAYOUT_TEMPLATE.as_bytes();
+        write_integration_files(&paths, template, &snapshot).unwrap();
+        let mut layout: Value = serde_json::from_slice(&fs::read(&paths.layout).unwrap()).unwrap();
+        let children = layout["children"][1]["children"].as_array_mut().unwrap();
+        let status = children.pop().unwrap();
+        let tabs = children.remove(0);
+        children.push(json!({
+            "id": "custom-group", "type": "column", "children": [tabs, status]
+        }));
+        let previous = serde_json::to_vec(&layout).unwrap();
+        fs::write(&paths.layout, &previous).unwrap();
+        let managed_script = paths.mod_dir.join("main.js");
+        fs::write(&managed_script, "outdated").unwrap();
+
+        let error = write_integration_files(&paths, template, &snapshot).unwrap_err();
+        assert!(error.contains("custom-group"), "{error}");
+        assert_eq!(fs::read(&paths.layout).unwrap(), previous);
+        assert_eq!(fs::read_to_string(managed_script).unwrap(), "outdated");
     }
 
     #[test]
