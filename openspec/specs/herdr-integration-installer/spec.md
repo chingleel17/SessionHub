@@ -22,8 +22,9 @@
 
 #### Scenario: 已安裝且為最新
 
-- **WHEN** 所有 SessionHub 內建 mod、縮圖與 App 內建版本一致，且已安裝的版面與主題分別符合內嵌範本轉換結果與內嵌主題
+- **WHEN** 所有 SessionHub 內建 mod、縮圖與 App 內建版本一致，主題符合內嵌主題，且已安裝版面與目前範本合併保留自訂區塊的結果一致
 - **THEN** 狀態為「已安裝」
+- **AND** 只新增第三方版面區塊或包裝群組不會讓狀態變成「需更新」
 
 #### Scenario: 需更新
 
@@ -38,7 +39,7 @@
 
 ### Requirement: 安裝與更新 Herdr 整合
 
-系統 SHALL 在使用者觸發安裝或更新時，安裝內建的 `sessionhub-status`、`sessionhub-openspec`、`sessionhub-spaces`、縮圖及 `sessionhub-dracula` 主題，並從內嵌的 SessionHub 版面範本產生 sessionhub 版面。系統 SHALL 保留範本的主題與其他 mod 設定，設定唯一狀態列的本機活動快照路徑，在唯一分頁列的左側加入 OpenSpec 切換按鈕，在工作區右側加入預設隱藏的 OpenSpec 面板，並設定版面縮圖。
+系統 SHALL 在使用者觸發安裝或更新時，安裝內建的 `sessionhub-status`、`sessionhub-openspec`、`sessionhub-spaces`、縮圖及 `sessionhub-dracula` 主題，並從內嵌的 SessionHub 版面範本產生 sessionhub 版面。系統 SHALL 保留範本的主題與其他 mod 設定，設定唯一狀態列的本機活動快照路徑，在唯一分頁列的左側加入 OpenSpec 切換按鈕，在工作區右側加入預設隱藏的 OpenSpec 面板，並設定版面縮圖。既有版面中的自訂子區塊 SHALL 依內建父區塊的 ID 合併，保留自訂子區塊的內容及位置；若自訂群組包住內建子區塊，且新版範本仍可在同一父區塊中依原順序容納這些區塊，SHALL 保留群組及其子區塊尺寸。
 
 #### Scenario: 首次安裝
 
@@ -49,8 +50,19 @@
 #### Scenario: 更新既有安裝
 
 - **WHEN** 狀態為「需更新」且使用者按下更新
-- **THEN** 各 mod、縮圖與主題符合 App 內建版本，sessionhub 版面依內嵌範本重新產生
+- **THEN** 各 mod、縮圖與主題符合 App 內建版本，sessionhub 版面使用新版內嵌範本並保留可合併的自訂區塊
 - **AND** 狀態變為「已安裝」
+
+#### Scenario: 保留第三方 mod 的版面區塊
+
+- **WHEN** 使用者在 sessionhub 版面的自訂橫列中並排顯示 `agent-resume` 與 SessionHub 狀態列，並更新整合
+- **THEN** 自訂橫列、`agent-resume` 區塊及原有的子區塊尺寸維持不變
+- **AND** SessionHub 狀態列依新版範本更新，`agent-resume` 的檔案維持不變
+
+#### Scenario: 自訂群組無法與新版版面合併
+
+- **WHEN** 既有版面有重複的節點 ID，或自訂群組包住新版範本已移動或不再相鄰的內建區塊
+- **THEN** 更新失敗並回報衝突，不寫入任何整合檔案
 
 #### Scenario: 主版面無法辨識狀態列
 
