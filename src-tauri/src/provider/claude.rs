@@ -125,8 +125,15 @@ fn sh_single_quoted(value: &str) -> String {
 
 /// 產生 Node.js 主軌 hook 命令。Claude 以 shell 執行 `command` 欄，
 /// shell 會由 PATH 解析 `node`；無 node 環境時可改用磁碟上保留的 .sh 腳本手動退路。
-fn render_claude_hook_command(script_path: &Path, bridge_path: &Path) -> String {
-    let script_literal = sh_single_quoted(&script_path.to_string_lossy());
+fn render_claude_hook_command(
+    script_name: &str,
+    custom_hook_scripts_root: Option<&Path>,
+    bridge_path: &Path,
+) -> String {
+    let script_literal = match custom_hook_scripts_root {
+        Some(root) => sh_single_quoted(&root.join(script_name).to_string_lossy()),
+        None => format!(r#""$HOME/.claude/hooks/{script_name}""#),
+    };
     let bridge_literal = sh_single_quoted(&bridge_path.to_string_lossy());
     format!(
         "node {script} --bridge-path {bridge} --provider {provider} # {marker}",
@@ -152,7 +159,7 @@ fn managed_hook_group(command: String, matcher: Option<&str>) -> Value {
 
 fn render_claude_integration(
     bridge_path: &Path,
-    hook_scripts_root: &Path,
+    custom_hook_scripts_root: Option<&Path>,
     existing_content: Option<&str>,
     config_path: &Path,
 ) -> Result<String, String> {
@@ -201,7 +208,7 @@ fn render_claude_integration(
             .unwrap_or_default();
         groups.retain(|group| !is_sessionhub_hook_group(group));
         groups.push(managed_hook_group(
-            render_claude_hook_command(&hook_scripts_root.join(script_cjs), bridge_path),
+            render_claude_hook_command(script_cjs, custom_hook_scripts_root, bridge_path),
             *matcher,
         ));
         root["hooks"][event_name] = Value::Array(groups);
@@ -426,31 +433,25 @@ pub(crate) fn install_or_update_claude_integration(
         );
     };
 
-    if let Err(error) = ensure_claude_hook_scripts_installed(hook_scripts_path) {
-        return build_install_failure_status(
-            CLAUDE_PROVIDER,
-            effective_hook_status_path(hook_scripts_path).or(Some(config_path)),
-            diagnostics,
-            error,
-        );
-    }
-
-    let hook_scripts_root = match resolve_effective_hook_scripts_root(hook_scripts_path) {
+    let hook_scripts_root = match ensure_claude_hook_scripts_installed(hook_scripts_path) {
         Ok(path) => path,
         Err(error) => {
             return build_install_failure_status(
                 CLAUDE_PROVIDER,
-                Some(config_path),
+                effective_hook_status_path(hook_scripts_path).or(Some(config_path)),
                 diagnostics,
                 error,
             );
         }
     };
+    let custom_hook_scripts_root = hook_scripts_path
+        .filter(|path| !path.trim().is_empty())
+        .map(|_| hook_scripts_root.as_path());
 
     let existing_content = fs::read_to_string(&config_path).ok();
     let content = match render_claude_integration(
         &bridge_path,
-        &hook_scripts_root,
+        custom_hook_scripts_root,
         existing_content.as_deref(),
         &config_path,
     ) {
@@ -568,16 +569,11 @@ mod tests {
         PathBuf::from("C:/Users/test/AppData/Roaming/SessionHub/provider-bridge/claude.jsonl")
     }
 
-    fn fake_hook_root() -> PathBuf {
-        PathBuf::from("C:/Users/test/.claude/hooks")
-    }
-
     #[test]
     fn render_integration_has_all_events() {
         let bridge = fake_bridge_path();
         let result =
-            render_claude_integration(&bridge, &fake_hook_root(), None, Path::new("settings.json"))
-                .unwrap();
+            render_claude_integration(&bridge, None, None, Path::new("settings.json")).unwrap();
         let v: Value = serde_json::from_str(&result).unwrap();
         for event in CLAUDE_MANAGED_EVENTS {
             assert!(
@@ -593,32 +589,39 @@ mod tests {
     }
 
     #[test]
-    fn idempotent_reinstall_does_not_duplicate() {
+    fn reinstall_replaces_absolute_script_paths_without_duplicates() {
         let bridge = fake_bridge_path();
+        let custom_root = Path::new("C:/Custom Claude Hooks");
         let first =
-            render_claude_integration(&bridge, &fake_hook_root(), None, Path::new("settings.json"))
+            render_claude_integration(&bridge, Some(custom_root), None, Path::new("settings.json"))
                 .unwrap();
-        let second = render_claude_integration(
-            &bridge,
-            &fake_hook_root(),
-            Some(&first),
-            Path::new("settings.json"),
-        )
-        .unwrap();
+        let original: Value = serde_json::from_str(&first).unwrap();
+        let custom_script = custom_root.join("on-user-prompt-submit.cjs");
+        let command = original["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap();
+        assert!(command.starts_with(&format!("node '{}' ", custom_script.display())));
+
+        let second =
+            render_claude_integration(&bridge, None, Some(&first), Path::new("settings.json"))
+                .unwrap();
         let v: Value = serde_json::from_str(&second).unwrap();
         for event in CLAUDE_MANAGED_EVENTS {
             let arr = v["hooks"][event].as_array().unwrap();
             let count = arr.iter().filter(|g| is_sessionhub_hook_group(g)).count();
             assert_eq!(count, 1, "duplicate sessionhub group for event: {event}");
         }
+        assert!(v["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap()
+            .starts_with(r#"node "$HOME/.claude/hooks/on-user-prompt-submit.cjs" "#));
     }
 
     #[test]
     fn uninstall_removes_all_events() {
         let bridge = fake_bridge_path();
         let installed =
-            render_claude_integration(&bridge, &fake_hook_root(), None, Path::new("settings.json"))
-                .unwrap();
+            render_claude_integration(&bridge, None, None, Path::new("settings.json")).unwrap();
         let removed =
             remove_claude_integration_from_content(&installed, Path::new("settings.json")).unwrap();
         let v: Value = serde_json::from_str(&removed).unwrap();
@@ -649,8 +652,7 @@ mod tests {
     fn session_start_hook_has_matcher() {
         let bridge = fake_bridge_path();
         let result =
-            render_claude_integration(&bridge, &fake_hook_root(), None, Path::new("settings.json"))
-                .unwrap();
+            render_claude_integration(&bridge, None, None, Path::new("settings.json")).unwrap();
         let v: Value = serde_json::from_str(&result).unwrap();
         let arr = v["hooks"]["SessionStart"].as_array().unwrap();
         let group = arr.iter().find(|g| is_sessionhub_hook_group(g)).unwrap();
@@ -661,8 +663,7 @@ mod tests {
     fn render_integration_uses_script_file_commands() {
         let bridge = fake_bridge_path();
         let result =
-            render_claude_integration(&bridge, &fake_hook_root(), None, Path::new("settings.json"))
-                .unwrap();
+            render_claude_integration(&bridge, None, None, Path::new("settings.json")).unwrap();
         // Node 主軌：command 欄以 node 執行 .cjs 腳本
         assert!(result.contains("node "));
         assert!(result.contains("on-session-start.cjs"));
@@ -678,22 +679,13 @@ mod tests {
             .expect("bridge parent")
             .join("locked-v1")
             .join("claude.jsonl");
-        let content = render_claude_integration(
-            &old_path,
-            &fake_hook_root(),
-            None,
-            Path::new("settings.json"),
-        )
-        .expect("legacy config");
+        let content = render_claude_integration(&old_path, None, None, Path::new("settings.json"))
+            .expect("legacy config");
         let root: Value = serde_json::from_str(&content).expect("parse legacy config");
         assert!(!managed_claude_events_use_bridge_path(&root, &new_path));
-        let updated = render_claude_integration(
-            &new_path,
-            &fake_hook_root(),
-            Some(&content),
-            Path::new("settings.json"),
-        )
-        .expect("updated config");
+        let updated =
+            render_claude_integration(&new_path, None, Some(&content), Path::new("settings.json"))
+                .expect("updated config");
         let root: Value = serde_json::from_str(&updated).expect("parse updated config");
         assert!(managed_claude_events_use_bridge_path(&root, &new_path));
     }
@@ -702,8 +694,7 @@ mod tests {
     fn notification_and_permission_request_hooks_have_expected_matchers() {
         let bridge = fake_bridge_path();
         let result =
-            render_claude_integration(&bridge, &fake_hook_root(), None, Path::new("settings.json"))
-                .unwrap();
+            render_claude_integration(&bridge, None, None, Path::new("settings.json")).unwrap();
         let v: Value = serde_json::from_str(&result).unwrap();
 
         let notification = v["hooks"]["Notification"]
@@ -727,13 +718,9 @@ mod tests {
     fn uninstall_preserves_user_permission_request_hook() {
         let bridge = fake_bridge_path();
         let existing = r#"{"hooks":{"PermissionRequest":[{"hooks":[{"type":"command","command":"node user-hook.cjs"}]}]}}"#;
-        let installed = render_claude_integration(
-            &bridge,
-            &fake_hook_root(),
-            Some(existing),
-            Path::new("settings.json"),
-        )
-        .unwrap();
+        let installed =
+            render_claude_integration(&bridge, None, Some(existing), Path::new("settings.json"))
+                .unwrap();
         let removed =
             remove_claude_integration_from_content(&installed, Path::new("settings.json")).unwrap();
         let v: Value = serde_json::from_str(&removed).unwrap();
@@ -760,11 +747,10 @@ mod tests {
     }
 
     #[test]
-    fn render_integration_uses_node_command_without_command_windows() {
+    fn render_integration_uses_home_relative_scripts_without_command_windows() {
         let bridge = fake_bridge_path();
         let result =
-            render_claude_integration(&bridge, &fake_hook_root(), None, Path::new("settings.json"))
-                .unwrap();
+            render_claude_integration(&bridge, None, None, Path::new("settings.json")).unwrap();
         let v: Value = serde_json::from_str(&result).unwrap();
         for event in CLAUDE_MANAGED_EVENTS {
             let arr = v["hooks"][event].as_array().unwrap();
@@ -773,8 +759,15 @@ mod tests {
             let hook = &hooks[0];
             let command = hook.get("command").and_then(Value::as_str).unwrap_or("");
             assert!(
-                command.starts_with("node "),
-                "command should run node for event {event}, got: {command}"
+                command.starts_with(r#"node "$HOME/.claude/hooks/"#),
+                "command should use the default home-relative script for event {event}, got: {command}"
+            );
+            assert!(
+                command.ends_with(&format!(
+                    ".cjs\" --bridge-path '{}' --provider claude # {SESSIONHUB_HOOK_COMMAND_MARKER}",
+                    bridge.display()
+                )),
+                "command should preserve the absolute bridge path and marker for event {event}, got: {command}"
             );
             assert!(
                 hook.get("commandWindows").is_none(),
