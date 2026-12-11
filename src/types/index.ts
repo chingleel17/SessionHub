@@ -1,4 +1,5 @@
 export type SessionsScanResult = {
+    analyticsRevision: number;
   sessions: SessionInfo[];
   failedProviders: string[];
   hasSnapshot: boolean;
@@ -343,7 +344,11 @@ export type AnalyticsCoverageStatus =
     | "error"
     | "summary_only";
 export type AnalyticsDetailStatus = "ready" | "stale_revision";
-export type AnalyticsSessionSort = "event_time_desc";
+export type AnalyticsSessionSort =
+    | "event_time_desc" | "event_time_asc"
+    | "usage_desc" | "usage_asc"
+    | "model_asc" | "model_desc"
+    | "duration_asc" | "duration_desc";
 
 export type AnalyticsQuery = {
     startDate: string;
@@ -466,8 +471,11 @@ export type AnalyticsSessionDetail = {
     model: string | null;
     firstEventAt: string | null;
     lastEventAt: string | null;
+    durationMinutes: number | null;
     values: AnalyticsValues;
+    rangeHasCopilot: boolean;
     sessionSummaryOnly: AnalyticsValues | null;
+    summaryHasCopilot: boolean;
     status: AnalyticsCoverageStatus;
 };
 
@@ -478,6 +486,12 @@ export type AnalyticsSessionPage = {
     pageSize: number;
     totalCount: number;
     items: AnalyticsSessionDetail[];
+};
+
+export type AnalyticsWorkspaceSnapshot = {
+    report: AnalyticsReport;
+    sessionPage: AnalyticsSessionPage;
+    durationRevision: number;
 };
 
 export type AnalyticsSessionPageQuery = {

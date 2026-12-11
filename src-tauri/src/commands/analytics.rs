@@ -1,21 +1,48 @@
 use tauri::{Manager, State};
 
-use crate::db::{read_analytics_revision_internal, DbState};
+use crate::db::{open_db_connection, read_analytics_revision_internal, DbState};
 use crate::types::{
     AnalyticsQuery, AnalyticsReport, AnalyticsSessionPage, AnalyticsSessionSort,
-    ManualModelPricingInput, ModelPricingEntry,
+    AnalyticsWorkspaceSnapshot, ManualModelPricingInput, ModelPricingEntry,
 };
+
+#[tauri::command]
+pub async fn get_analytics_workspace(
+    query: AnalyticsQuery,
+    page: u32,
+    page_size: u32,
+    sort: AnalyticsSessionSort,
+    source_scope: String,
+    app: tauri::AppHandle,
+) -> Result<AnalyticsWorkspaceSnapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let connection = open_db_connection()?;
+        let cache = app.state::<crate::stats::AnalyticsWorkspaceCache>();
+        crate::stats::get_analytics_workspace_internal(
+            &connection,
+            &cache,
+            &query,
+            page,
+            page_size,
+            sort,
+            Some(&source_scope),
+        )
+    })
+    .await
+    .map_err(|error| format!("failed to join analytics workspace task: {error}"))?
+}
 
 #[tauri::command]
 pub fn get_analytics_report(
     query: AnalyticsQuery,
+    source_scope: Option<String>,
     db: State<'_, DbState>,
 ) -> Result<AnalyticsReport, String> {
     let connection = db
         .conn
         .lock()
         .map_err(|error| format!("db lock poisoned: {error}"))?;
-    crate::stats::get_analytics_report_internal(&connection, &query)
+    crate::stats::get_scoped_analytics_report(&connection, &query, source_scope.as_deref())
 }
 
 #[tauri::command]

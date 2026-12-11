@@ -1139,6 +1139,7 @@ input[type="checkbox"]:focus-visible {
   margin: 4px 0 0;
   color: var(--color-text-secondary);
   font-size: 12px;
+  overflow-wrap: anywhere;
 }
 
 .analytics-session-drawer-body {
@@ -1185,11 +1186,64 @@ input[type="checkbox"]:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
-.analytics-session-drawer-note,
-.analytics-session-drawer-meta {
+.analytics-session-drawer-time {
+  margin-top: 14px;
+}
+
+.analytics-session-sort-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  white-space: nowrap;
+}
+
+.analytics-session-sort-button:hover,
+.analytics-session-table th[aria-sort] .analytics-session-sort-button {
+  color: var(--color-action-primary);
+}
+
+.analytics-session-sort-button:focus-visible {
+  border-radius: var(--radius-button);
+  outline: 2px solid var(--color-action-primary);
+  outline-offset: 2px;
+}
+
+.analytics-session-sort-icons {
+  display: flex;
+  flex-direction: column;
+}
+
+.analytics-session-sort-up {
+  transform: rotate(90deg);
+}
+
+.analytics-session-sort-down {
+  transform: rotate(-90deg);
+}
+
+.analytics-session-drawer-note {
   margin: 10px 0 0;
   color: var(--color-text-secondary);
   font-size: 11px;
+}
+
+.analytics-session-tool-breakdown {
+  margin: 0;
+}
+
+.analytics-session-tool-breakdown dt {
+  overflow-wrap: anywhere;
+}
+
+.analytics-session-tool-breakdown dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
 }
 
 .analytics-session-drawer-body > .ghost-button {

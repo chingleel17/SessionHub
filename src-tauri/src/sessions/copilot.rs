@@ -174,8 +174,17 @@ pub(crate) fn scan_copilot_incremental_internal(
     connection: &Connection,
     cache: &mut ProviderCache,
 ) -> Result<(), String> {
+    let cached_paths: std::collections::HashMap<_, _> = cache
+        .sessions
+        .iter()
+        .filter(|session| session.is_archived == is_archived)
+        .map(|session| (session.id.clone(), session.session_dir.clone()))
+        .collect();
     if !session_state_dir.exists() {
         cache.sessions.retain(|s| s.is_archived != is_archived);
+        cache
+            .session_mtimes
+            .retain(|id, _| !cached_paths.contains_key(id));
         return Ok(());
     }
 
@@ -207,7 +216,11 @@ pub(crate) fn scan_copilot_incremental_internal(
         let current_mtime = dir_mtime_secs(&session_dir);
         let cached_mtime = cache.session_mtimes.get(&session_id).copied().unwrap_or(-1);
 
-        if current_mtime != cached_mtime {
+        if current_mtime != cached_mtime
+            || cached_paths
+                .get(&session_id)
+                .is_none_or(|cached| Path::new(cached) != session_dir)
+        {
             let meta = read_session_meta(connection, &session_id)?;
             let info = parse_workspace_file(&session_dir, &workspace_path, is_archived, meta);
             if let Some(pos) = cache.sessions.iter().position(|s| s.id == session_id) {
@@ -227,7 +240,7 @@ pub(crate) fn scan_copilot_incremental_internal(
     });
     cache
         .session_mtimes
-        .retain(|id, _| current_ids.contains(id.as_str()));
+        .retain(|id, _| !cached_paths.contains_key(id) || current_ids.contains(id.as_str()));
 
     Ok(())
 }

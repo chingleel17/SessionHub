@@ -34,6 +34,7 @@ import { ProjectStatsBanner } from "./ProjectStatsBanner";
 import { SessionCard } from "./SessionCard";
 import { SessionTodosTab } from "./SessionTodosTab";
 import { getProviderLabel } from "../utils/providerLabel";
+import { prioritizeSessionSource } from "../utils/sessionCatalog";
 import { Button } from "./ui/Button";
 
 const FILTER_EXPANDED_STORAGE_KEY = "sessionFilterExpanded";
@@ -85,6 +86,7 @@ function isSessionInUpdatedRange(session: SessionInfo, bounds: UpdatedRangeBound
 
 type Props = {
   project: ProjectGroup;
+  analyticsSource?: SessionInfo;
   showArchived: boolean;
   showEmptySessions: boolean;
   onShowEmptySessionsChange: (value: boolean) => void;
@@ -238,6 +240,7 @@ function filterAndSortSessions(
 
 export function ProjectView({
   project,
+  analyticsSource,
   showArchived,
   showEmptySessions,
   onShowEmptySessionsChange,
@@ -424,7 +427,7 @@ export function ProjectView({
 
   const filteredSessions = useMemo(
     () =>
-      filterAndSortSessions(
+      prioritizeSessionSource(filterAndSortSessions(
         project.sessions,
         searchTerm,
         sortKey,
@@ -435,8 +438,8 @@ export function ProjectView({
         effectiveCustomRange.start,
         effectiveCustomRange.end,
         contentMatchIds,
-      ),
-    [project.sessions, searchTerm, sortKey, selectedTags, showEmptySessions, selectedProviders, selectedUpdatedRange, effectiveCustomRange, contentMatchIds],
+      ), analyticsSource),
+    [project.sessions, searchTerm, sortKey, selectedTags, showEmptySessions, selectedProviders, selectedUpdatedRange, effectiveCustomRange, contentMatchIds, analyticsSource],
   );
 
   const hiddenCount = useMemo(() => {
@@ -507,7 +510,7 @@ export function ProjectView({
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchTerm, sortKey, selectedTags, selectedProviders, selectedUpdatedRange, effectiveCustomRange, showEmptySessions, searchInContent, filteredSessions.length]);
+  }, [searchTerm, sortKey, selectedTags, selectedProviders, selectedUpdatedRange, effectiveCustomRange, showEmptySessions, searchInContent, filteredSessions.length, analyticsSource]);
 
   const totalPages = Math.ceil(filteredSessions.length / SESSIONS_PAGE_SIZE);
   const paginatedSessions = useMemo(() => {
@@ -910,8 +913,8 @@ export function ProjectView({
                 onArchive={onArchive}
                 onUnarchive={onUnarchive}
                 onDelete={onDelete}
-                stats={sessionStats[session.id]}
-                statsLoading={Boolean(sessionStatsLoading[session.id])}
+                 stats={sessionStats[session.sessionDir]}
+                 statsLoading={Boolean(sessionStatsLoading[session.sessionDir])}
                 todos={sessionTodos[session.id] ?? []}
                 todosLoading={Boolean(sessionTodosLoading[session.id])}
                 activityStatus={activityStatusMap.get(session.id)}

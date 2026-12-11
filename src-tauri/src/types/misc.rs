@@ -76,6 +76,9 @@ pub struct SessionsScanResult {
     pub(crate) sessions: Vec<SessionInfo>,
     pub(crate) failed_providers: Vec<&'static str>,
     pub(crate) has_snapshot: bool,
+    pub(crate) analytics_revision: u64,
+    #[serde(skip)]
+    pub(crate) analytics_revision_changed: bool,
 }
 
 /// 單一 provider 的記憶體快取
@@ -102,6 +105,7 @@ pub(crate) struct ScanCache {
     pub(crate) activity: Mutex<HashMap<String, (i64, SessionActivityStatus)>>,
     // 防止同時進行多個掃描的全局互斥體
     pub(crate) scan_lock: Mutex<()>,
+    pub(crate) usage_index_lock: Mutex<()>,
 }
 
 impl Default for ScanCache {
@@ -114,6 +118,7 @@ impl Default for ScanCache {
             antigravity: Mutex::new(None),
             activity: Mutex::new(HashMap::new()),
             scan_lock: Mutex::new(()),
+            usage_index_lock: Mutex::new(()),
         }
     }
 }

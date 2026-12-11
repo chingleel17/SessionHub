@@ -23,9 +23,25 @@ const COPILOT_PARSER_VERSION: i64 = 2;
 const OPENCODE_PARSER_VERSION: i64 = 3;
 const MAX_USAGE_SESSIONS_PER_BATCH: usize = 50;
 
+#[cfg(test)]
 pub(crate) fn index_usage_batch_internal(
     connection: &Connection,
     sessions: &[SessionInfo],
+) -> Result<usize, String> {
+    index_usage_batch(connection, sessions, false)
+}
+
+pub(crate) fn index_catalog_usage_batch(
+    connection: &Connection,
+    sessions: &[SessionInfo],
+) -> Result<usize, String> {
+    index_usage_batch(connection, sessions, true)
+}
+
+fn index_usage_batch(
+    connection: &Connection,
+    sessions: &[SessionInfo],
+    catalog_only: bool,
 ) -> Result<usize, String> {
     let mut indexed = 0;
     let mut examined = 0;
@@ -61,6 +77,7 @@ pub(crate) fn index_usage_batch_internal(
                     "error",
                     Some("Usage source is unavailable".to_string()),
                 ),
+                catalog_only,
             )?;
             continue;
         };
@@ -89,6 +106,7 @@ pub(crate) fn index_usage_batch_internal(
                             "pending",
                             Some("Usage source ends with an incomplete JSONL record".to_string()),
                         ),
+                        catalog_only,
                     )?;
                     continue;
                 }
@@ -102,6 +120,7 @@ pub(crate) fn index_usage_batch_internal(
                             "error",
                             Some(reason),
                         ),
+                        catalog_only,
                     )?;
                     continue;
                 }
@@ -165,6 +184,7 @@ pub(crate) fn index_usage_batch_internal(
                         "error",
                         Some(error),
                     ),
+                    catalog_only,
                 )?;
                 continue;
             }
@@ -191,7 +211,7 @@ pub(crate) fn index_usage_batch_internal(
         replacements.push((ingestion, events, summaries));
         indexed += 1;
     }
-    replace_usage_sessions_batch(connection, &replacements)?;
+    replace_usage_sessions_batch(connection, &replacements, catalog_only)?;
     if let Err(error) = refresh_missing_model_prices(connection) {
         eprintln!("[usage-index] model pricing refresh failed: {error}");
     }

@@ -587,7 +587,8 @@ fn v2_stats_cache_invalidates_after_message_changes_and_errors_are_not_zero() {
     let session_dir = v2_session_dir(&root, TEXT_SESSION);
     let first =
         crate::stats::get_opencode_session_stats_internal(&connection, &session_dir, TEXT_SESSION)
-            .expect("first stats");
+            .expect("first stats")
+            .expect("existing source");
     assert_eq!(first.interaction_count, 1);
     assert!(!first.is_live);
 
@@ -600,7 +601,8 @@ fn v2_stats_cache_invalidates_after_message_changes_and_errors_are_not_zero() {
         .expect("add message without advancing max time");
     let second =
         crate::stats::get_opencode_session_stats_internal(&connection, &session_dir, TEXT_SESSION)
-            .expect("second stats");
+            .expect("second stats")
+            .expect("existing source");
     assert_eq!(
         second.interaction_count, 2,
         "cache must be invalidated by the new message"
@@ -916,6 +918,7 @@ fn end_to_end_v1_and_v2_profiles_with_other_provider() {
                     &session.id,
                 )
                 .expect("stats")
+                .unwrap_or_default()
                 .interaction_count
             })
             .sum();

@@ -54,10 +54,17 @@ function applyActivityStatusUpdate(
 function createSessionTargetedHandler(
   queryClient: QueryClient,
   copilotRoot: string | undefined,
+  sessionQueryKey: readonly unknown[],
+  copilotEnabled: boolean,
   isMounted: () => boolean,
   onSynced: () => void,
 ): (event: Event<SessionTargetedPayload>) => Promise<void> {
   return async (event) => {
+    if (!copilotEnabled) {
+      await queryClient.invalidateQueries({ queryKey: sessionQueryKey, exact: true });
+      if (isMounted()) onSynced();
+      return;
+    }
     const { cwd } = event.payload;
     const updated = await invoke<SessionInfo | null>("get_session_by_cwd", {
       cwd,
@@ -68,10 +75,10 @@ function createSessionTargetedHandler(
 
     if (updated) {
       queryClient.setQueriesData<SessionsScanResult>(
-        { queryKey: ["sessions"], exact: false },
+        { queryKey: sessionQueryKey, exact: true },
         (old) => {
           if (!old) return old;
-          const idx = old.sessions.findIndex((s) => s.id === updated.id);
+          const idx = old.sessions.findIndex((s) => s.provider === updated.provider && s.id === updated.id);
           if (idx === -1) return { ...old, sessions: [...old.sessions, updated] };
           const next = [...old.sessions];
           next[idx] = updated;
@@ -90,6 +97,8 @@ type UseSessionRealtimeEventsParams = {
   activePlanSession: SessionInfo | null;
   activeProject: ProjectGroup | null;
   copilotRoot: string | undefined;
+  sessionQueryKey: readonly unknown[];
+  copilotEnabled: boolean;
   queryClient: QueryClient;
   sessionsDataRef: React.RefObject<SessionInfo[]>;
   refreshProjectPlansSpecs: (dir: string) => Promise<void>;
@@ -105,6 +114,8 @@ export function useSessionRealtimeEvents(params: UseSessionRealtimeEventsParams)
     activePlanSession,
     activeProject,
     copilotRoot,
+    sessionQueryKey,
+    copilotEnabled,
     queryClient,
     sessionsDataRef,
     refreshProjectPlansSpecs,
@@ -137,6 +148,8 @@ export function useSessionRealtimeEvents(params: UseSessionRealtimeEventsParams)
       const sessionTargetedHandler = createSessionTargetedHandler(
         queryClient,
         copilotRoot,
+        sessionQueryKey,
+        copilotEnabled,
         () => mounted,
         markActive,
       );
@@ -285,8 +298,11 @@ export function useSessionRealtimeEvents(params: UseSessionRealtimeEventsParams)
     };
 
     let cleanup: (() => void) | undefined;
-    void setup().then((dispose) => { cleanup = dispose; });
+    void setup().then((dispose) => {
+      if (mounted) cleanup = dispose;
+      else dispose();
+    });
     return () => { mounted = false; cleanup?.(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activePlanSession, activeProject, queryClient, refreshProjectPlansSpecs, copilotRoot, planReloadedToast]);
+  }, [activePlanSession, activeProject, queryClient, refreshProjectPlansSpecs, copilotRoot, planReloadedToast, sessionQueryKey, copilotEnabled]);
 }

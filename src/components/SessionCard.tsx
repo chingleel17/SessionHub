@@ -8,6 +8,7 @@ import type {
 } from "../types";
 import { formatDateTime } from "../utils/formatDate";
 import { getProviderLabel } from "../utils/providerLabel";
+import { getSessionTitle } from "../utils/sessionTitle";
 import {
   ArchiveIcon,
   CopyIcon,
@@ -46,10 +47,6 @@ type Props = {
   launchDisabled: boolean;
   onFocusTerminal: (session: SessionInfo) => void;
 };
-
-function getSessionTitle(session: SessionInfo) {
-  return session.summary?.trim() || session.id;
-}
 
 function supportsSessionCommandCopy(provider: string): boolean {
   return ["copilot", "opencode", "codex", "claude"].includes(provider);

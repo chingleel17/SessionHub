@@ -13,11 +13,12 @@ use crate::sessions::opencode_v2::ensure_session_source_writable;
 use crate::sessions::{
     apply_session_project_path_remaps, archive_session_internal, delete_empty_sessions_internal,
     delete_session_internal, directory_exists, extract_session_texts, find_session_by_cwd_internal,
-    get_sessions_internal, open_terminal_internal, unarchive_session_internal,
+    open_terminal_internal, scan_sessions, unarchive_session_internal,
 };
 use crate::settings::{load_settings_internal, resolve_copilot_root, resolve_opencode_root};
 use crate::stats::{
-    backfill_missing_stats_internal, get_session_stats_internal, index_usage_batch_internal,
+    backfill_missing_stats_internal, get_session_stats_internal, index_catalog_usage_batch,
+    read_analytics_duration_revision,
 };
 use crate::types::*;
 
@@ -351,7 +352,7 @@ pub(crate) fn get_all_session_stats_internal(
 ) -> HashMap<String, SessionStats> {
     let mut stats_map = HashMap::with_capacity(session_dirs.len());
     for session_dir in session_dirs {
-        if let Ok(stats) = get_session_stats_internal(connection, session_dir) {
+        if let Ok(Some(stats)) = get_session_stats_internal(connection, session_dir) {
             stats_map.insert(session_dir.clone(), stats);
         }
     }
@@ -368,6 +369,7 @@ pub async fn get_sessions(
     show_archived: Option<bool>,
     enabled_providers: Option<Vec<String>>,
     force_full: Option<bool>,
+    analytics_scope_key: Option<String>,
     scan_cache: State<'_, Arc<ScanCache>>,
     app_handle: tauri::AppHandle,
     _db: State<'_, DbState>,
@@ -376,9 +378,10 @@ pub async fn get_sessions(
     // ScanCache 以 Arc 共享，可安全移入 spawn_blocking 閉包；DB 則於背景執行緒另開連線，
     // 與 trigger_stats_backfill 採相同模式。
     let scan_cache = Arc::clone(scan_cache.inner());
+    let usage_scan_cache = Arc::clone(&scan_cache);
     let sessions = tauri::async_runtime::spawn_blocking(move || {
         let conn = open_db_connection()?;
-        get_sessions_internal(
+        scan_sessions(
             root_dir,
             opencode_root,
             codex_root,
@@ -389,6 +392,7 @@ pub async fn get_sessions(
             force_full,
             &scan_cache,
             &conn,
+            analytics_scope_key.as_deref(),
         )
     })
     .await
@@ -396,6 +400,9 @@ pub async fn get_sessions(
     app_handle
         .state::<super::openspec_snapshot::OpenSpecFeed>()
         .refresh();
+    if sessions.analytics_revision_changed {
+        let _ = app_handle.emit("analytics-revision-updated", sessions.analytics_revision);
+    }
 
     let sessions_for_indexing = sessions
         .sessions
@@ -409,6 +416,9 @@ pub async fn get_sessions(
         .collect::<Vec<_>>();
     let app_handle = app_handle.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let Ok(_index_guard) = usage_scan_cache.usage_index_lock.lock() else {
+            return;
+        };
         let connection = match open_db_connection() {
             Ok(connection) => connection,
             Err(error) => {
@@ -423,7 +433,7 @@ pub async fn get_sessions(
                 |row| row.get::<_, i64>(0),
             )
             .unwrap_or(0);
-        if let Err(error) = index_usage_batch_internal(&connection, &sessions_for_indexing) {
+        if let Err(error) = index_catalog_usage_batch(&connection, &sessions_for_indexing) {
             eprintln!("[usage-index] backfill batch failed: {error}");
             return;
         }
@@ -542,10 +552,15 @@ pub async fn get_session_activity_statuses(
 }
 
 #[tauri::command]
-pub async fn get_session_stats(session_dir: String) -> Result<SessionStats, String> {
+pub async fn get_session_stats(
+    session_dir: String,
+    app: tauri::AppHandle,
+) -> Result<Option<SessionStats>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let conn = open_db_connection()?;
-        get_session_stats_internal(&conn, &session_dir)
+        with_duration_revision(&conn, &app, || {
+            get_session_stats_internal(&conn, &session_dir)
+        })
     })
     .await
     .map_err(|e| format!("Session stats scan failed: {e}"))?
@@ -554,11 +569,14 @@ pub async fn get_session_stats(session_dir: String) -> Result<SessionStats, Stri
 #[tauri::command]
 pub async fn get_all_session_stats(
     session_dirs: Vec<String>,
+    app: tauri::AppHandle,
 ) -> Result<HashMap<String, SessionStats>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         // 與 session 掃描採相同模式，避免解析所有紀錄時長時間持有共用 DB 鎖。
         let conn = open_db_connection()?;
-        Ok(get_all_session_stats_internal(&conn, &session_dirs))
+        with_duration_revision(&conn, &app, || {
+            Ok(get_all_session_stats_internal(&conn, &session_dirs))
+        })
     })
     .await
     .map_err(|e| format!("Session stats scan failed: {e}"))?
@@ -568,14 +586,31 @@ pub async fn get_all_session_stats(
 pub async fn trigger_stats_backfill(
     root_dir: Option<String>,
     _db: State<'_, DbState>,
+    app: tauri::AppHandle,
 ) -> Result<usize, String> {
     let copilot_root = resolve_copilot_root(root_dir.as_deref())?;
     tauri::async_runtime::spawn_blocking(move || {
         let connection = open_db_connection()?;
-        backfill_missing_stats_internal(&connection, &copilot_root)
+        with_duration_revision(&connection, &app, || {
+            backfill_missing_stats_internal(&connection, &copilot_root)
+        })
     })
     .await
     .map_err(|error| format!("failed to join stats backfill task: {error}"))?
+}
+
+fn with_duration_revision<T>(
+    connection: &rusqlite::Connection,
+    app: &tauri::AppHandle,
+    read: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let before = read_analytics_duration_revision(connection)?;
+    let result = read();
+    let after = read_analytics_duration_revision(connection)?;
+    if after > before {
+        let _ = app.emit("analytics-duration-updated", after);
+    }
+    result
 }
 
 #[tauri::command]
