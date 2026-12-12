@@ -8,8 +8,8 @@ use rusqlite::Connection;
 use crate::db::{
     apply_session_metadata, cleanup_usage_for_missing_sessions, instant_from_unix_secs,
     list_path_remaps, load_scan_state_from_db, load_session_mtimes_from_db,
-    load_sessions_cache_from_db, persist_provider_scan_state, remap_path,
-    save_sessions_cache_to_db,
+    load_sessions_cache_from_db, persist_provider_scan_state, read_analytics_catalog_scope,
+    read_analytics_revision_internal, remap_path, save_scanned_sessions_cache,
 };
 use crate::settings::{
     resolve_antigravity_root, resolve_claude_root, resolve_codex_root, resolve_copilot_root,
@@ -99,6 +99,7 @@ pub(crate) fn configure_msys_stackdump_suppression(command: &mut Command) {
     let _ = command;
 }
 
+#[cfg(test)]
 pub(crate) fn get_sessions_internal(
     root_dir: Option<String>,
     opencode_root: Option<String>,
@@ -111,11 +112,40 @@ pub(crate) fn get_sessions_internal(
     scan_cache: &ScanCache,
     connection: &Connection,
 ) -> Result<SessionsScanResult, String> {
+    scan_sessions(
+        root_dir,
+        opencode_root,
+        codex_root,
+        claude_root,
+        antigravity_root,
+        show_archived,
+        enabled_providers,
+        force_full,
+        scan_cache,
+        connection,
+        None,
+    )
+}
+
+pub(crate) fn scan_sessions(
+    root_dir: Option<String>,
+    opencode_root: Option<String>,
+    codex_root: Option<String>,
+    claude_root: Option<String>,
+    antigravity_root: Option<String>,
+    show_archived: Option<bool>,
+    enabled_providers: Option<Vec<String>>,
+    force_full: Option<bool>,
+    scan_cache: &ScanCache,
+    connection: &Connection,
+    analytics_scope_key: Option<&str>,
+) -> Result<SessionsScanResult, String> {
     // 獲取全局掃描鎖，防止多個掃描同時進行
     let _scan_lock = scan_cache
         .scan_lock
         .lock()
         .map_err(|_| "failed to lock scan".to_string())?;
+    let previous_revision = read_analytics_revision_internal(connection)?;
 
     let resolved_copilot = resolve_copilot_root(root_dir.as_deref());
     let resolved_opencode = resolve_opencode_root(opencode_root.as_deref()).ok();
@@ -124,7 +154,12 @@ pub(crate) fn get_sessions_internal(
     let resolved_antigravity = resolve_antigravity_root(antigravity_root.as_deref()).ok();
     let providers = enabled_providers.unwrap_or_else(default_enabled_providers);
     let show_archived = show_archived.unwrap_or(false);
-    let force = force_full.unwrap_or(false);
+    let scope_changed = if let Some(scope) = analytics_scope_key {
+        !read_analytics_catalog_scope(connection)?.is_some_and(|previous| previous.key == scope)
+    } else {
+        false
+    };
+    let force = force_full.unwrap_or(false) || scope_changed;
 
     let mut all_sessions: Vec<SessionInfo> = Vec::new();
     let mut failed = Vec::new();
@@ -154,7 +189,15 @@ pub(crate) fn get_sessions_internal(
         let copilot_force_full = force
             || copilot_guard
                 .as_ref()
-                .map(|cache| cache.sessions.is_empty())
+                .map(|cache| {
+                    cache.sessions.is_empty()
+                        || resolved_copilot.as_ref().is_ok_and(|root| {
+                            cache
+                                .sessions
+                                .iter()
+                                .any(|session| !Path::new(&session.session_dir).starts_with(root))
+                        })
+                })
                 .unwrap_or(true);
 
         let result = (|| -> Result<(), String> {
@@ -536,12 +579,20 @@ pub(crate) fn get_sessions_internal(
 
     apply_session_metadata(connection, &mut all_sessions)?;
     all_sessions.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
-    let providers: Vec<_> = providers
-        .into_iter()
+    let successful_providers: Vec<_> = providers
+        .iter()
         .filter(|provider| !failed.contains(&provider.as_str()))
+        .cloned()
         .collect();
     // 冷啟動占位資料必須與本次回傳一致，包含路徑轉換及 Git 專案資訊。
-    save_sessions_cache_to_db(connection, &providers, &all_sessions)?;
+    let source_scope =
+        analytics_scope_key.map(|key| (key, providers.as_slice(), failed.as_slice()));
+    save_scanned_sessions_cache(
+        connection,
+        &successful_providers,
+        &all_sessions,
+        source_scope,
+    )?;
     // 顯示快取成功保存後才推進磁碟掃描游標，避免中斷時游標超前而漏掉 session。
     for (provider, provider_cache) in [
         (COPILOT_PROVIDER, &scan_cache.copilot),
@@ -550,7 +601,10 @@ pub(crate) fn get_sessions_internal(
         (CLAUDE_PROVIDER, &scan_cache.claude),
         (ANTIGRAVITY_PROVIDER, &scan_cache.antigravity),
     ] {
-        if !providers.iter().any(|enabled| enabled == provider) {
+        if !successful_providers
+            .iter()
+            .any(|enabled| enabled == provider)
+        {
             continue;
         }
         let guard = provider_cache
@@ -560,12 +614,15 @@ pub(crate) fn get_sessions_internal(
             persist_provider_scan_state(connection, provider, cache)?;
         }
     }
-    cleanup_usage_for_missing_sessions(connection, &providers)?;
+    cleanup_usage_for_missing_sessions(connection, &successful_providers)?;
 
+    let analytics_revision = read_analytics_revision_internal(connection)?;
     Ok(SessionsScanResult {
-        has_snapshot: !providers.is_empty() || !all_sessions.is_empty(),
+        has_snapshot: !successful_providers.is_empty() || !all_sessions.is_empty(),
         sessions: all_sessions,
         failed_providers: failed,
+        analytics_revision,
+        analytics_revision_changed: analytics_revision > previous_revision,
     })
 }
 

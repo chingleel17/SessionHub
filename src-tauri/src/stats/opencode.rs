@@ -225,6 +225,7 @@ fn load_opencode_v2_stats_messages(
 }
 
 /// 計算 OpenCode session 的統計資料
+#[cfg(test)]
 pub(crate) fn calculate_opencode_session_stats(message_dir: &Path) -> Result<SessionStats, String> {
     if let Some((opencode_root, session_id)) = v2_session_location(message_dir) {
         let messages = load_opencode_v2_stats_messages(&opencode_root, &session_id)?;
@@ -241,6 +242,10 @@ pub(crate) fn calculate_opencode_session_stats(message_dir: &Path) -> Result<Ses
         .and_then(|n| n.to_str())
         .unwrap_or("");
 
+    Ok(calculate_opencode_v1_stats(storage_root, session_id).unwrap_or_default())
+}
+
+fn calculate_opencode_v1_stats(storage_root: &Path, session_id: &str) -> Option<SessionStats> {
     let messages = scan_opencode_messages_for_session(storage_root, session_id)
         .into_iter()
         .map(|message| {
@@ -252,7 +257,7 @@ pub(crate) fn calculate_opencode_session_stats(message_dir: &Path) -> Result<Ses
             (message, tools)
         })
         .collect::<Vec<_>>();
-    Ok(compute_opencode_stats(&messages))
+    (!messages.is_empty()).then(|| compute_opencode_stats(&messages))
 }
 
 /// 由訊息與其工具名稱彙整統計；token 只取單則助理訊息，不另計 session 累計值。
@@ -388,20 +393,24 @@ fn get_opencode_v2_session_stats(
     connection: &Connection,
     opencode_root: &Path,
     session_id: &str,
-) -> Result<SessionStats, String> {
+    session_dir: &str,
+) -> Result<Option<SessionStats>, String> {
     let source = open_opencode_v2(opencode_root)?;
     let (max_updated_ms, count) = v2_messages_fingerprint(&source, session_id)?;
     drop(source);
+    if count == 0 {
+        return Ok(None);
+    }
     let fingerprint = opencode_v2_stats_fingerprint(max_updated_ms, count);
     let now_ms = chrono::Utc::now().timestamp_millis();
     let is_live =
         max_updated_ms > 0 && max_updated_ms <= now_ms && now_ms - max_updated_ms < 300_000;
 
     if !is_live {
-        if let Some((cached, mut stats)) = get_session_stats_cache(connection, session_id)? {
+        if let Some((cached, mut stats)) = get_session_stats_cache(connection, session_dir)? {
             if cached == fingerprint {
                 stats.is_live = false;
-                return Ok(stats);
+                return Ok(Some(stats));
             }
         }
     }
@@ -410,39 +419,57 @@ fn get_opencode_v2_session_stats(
     let mut stats = compute_opencode_stats(&messages);
     stats.is_live = is_live;
     if !is_live {
-        upsert_session_stats_cache(connection, session_id, fingerprint, &stats)?;
+        upsert_session_stats_cache(connection, session_dir, fingerprint, &stats)?;
     }
-    Ok(stats)
+    Ok(Some(stats))
 }
 
 pub(crate) fn get_opencode_session_stats_internal(
     connection: &Connection,
     message_dir: &Path,
     session_id: &str,
-) -> Result<SessionStats, String> {
+) -> Result<Option<SessionStats>, String> {
+    let session_dir = message_dir.to_string_lossy();
     if let Some((opencode_root, _)) = v2_session_location(message_dir) {
-        return get_opencode_v2_session_stats(connection, &opencode_root, session_id);
+        return get_opencode_v2_session_stats(connection, &opencode_root, session_id, &session_dir);
     }
 
     let storage_root = message_dir
         .parent()
         .and_then(|p| p.parent())
         .ok_or_else(|| "cannot determine storage root from message_dir".to_string())?;
-    let message_dir_exists = message_dir.exists();
-    let db_mtime_secs = open_opencode_db_for_stats(storage_root)
-        .and_then(|db| {
+    let message_dir_exists = message_dir
+        .try_exists()
+        .map_err(|error| format!("failed to inspect OpenCode message directory: {error}"))?;
+    let db_mtime_ms = if message_dir_exists {
+        fs::read_dir(message_dir)
+            .map_err(|error| format!("failed to read OpenCode message directory: {error}"))?;
+        0
+    } else {
+        let db_path = storage_root
+            .parent()
+            .ok_or_else(|| "cannot find OpenCode storage parent".to_string())?
+            .join("opencode.db");
+        if db_path
+            .try_exists()
+            .map_err(|error| format!("failed to inspect OpenCode database: {error}"))?
+        {
+            let db = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|error| format!("failed to open OpenCode database: {error}"))?;
             db.query_row(
                 "SELECT COALESCE(MAX(time_updated), 0) FROM message WHERE session_id = ?1",
                 [session_id],
                 |row| row.get::<_, i64>(0),
             )
-            .ok()
-        })
-        .unwrap_or(0)
-        / 1000;
+            .map_err(|error| format!("failed to read OpenCode message metadata: {error}"))?
+        } else {
+            0
+        }
+    };
+    let db_mtime_secs = db_mtime_ms / 1000;
 
-    if !message_dir_exists && db_mtime_secs == 0 {
-        return Ok(SessionStats::default());
+    if !message_dir_exists && db_mtime_ms == 0 {
+        return Ok(None);
     }
 
     let is_live = if message_dir_exists {
@@ -455,28 +482,30 @@ pub(crate) fn get_opencode_session_stats_internal(
         db_mtime_secs > 0 && db_mtime_secs <= now && now - db_mtime_secs < 300
     };
     let dir_mtime = if message_dir_exists {
-        dir_mtime_secs(message_dir).max(db_mtime_secs)
+        super::session_events_mtime(message_dir)?.max(db_mtime_ms.saturating_mul(1_000_000))
     } else {
-        db_mtime_secs
+        db_mtime_ms.saturating_mul(1_000_000)
     };
 
     if !is_live {
         if let Some((cached_mtime, mut cached_stats)) =
-            get_session_stats_cache(connection, session_id)?
+            get_session_stats_cache(connection, &session_dir)?
         {
             if cached_mtime == dir_mtime {
                 cached_stats.is_live = false;
-                return Ok(cached_stats);
+                return Ok(Some(cached_stats));
             }
         }
     }
 
-    let mut stats = calculate_opencode_session_stats(message_dir)?;
+    let Some(mut stats) = calculate_opencode_v1_stats(storage_root, session_id) else {
+        return Ok(None);
+    };
     stats.is_live = is_live;
 
     if !stats.is_live {
-        upsert_session_stats_cache(connection, session_id, dir_mtime, &stats)?;
+        upsert_session_stats_cache(connection, &session_dir, dir_mtime, &stats)?;
     }
 
-    Ok(stats)
+    Ok(Some(stats))
 }

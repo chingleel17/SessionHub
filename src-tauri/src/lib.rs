@@ -483,6 +483,7 @@ pub fn run() {
         .manage(std::sync::Arc::new(ScanCache::default()))
         .manage(HerdrTabState::default())
         .manage(DbState::new().expect("failed to init metadata db"))
+        .manage(stats::AnalyticsWorkspaceCache::default())
         .manage(QuotaCache::default())
         .manage(InterventionRegistry::default())
         .plugin(tauri_plugin_dialog::init())
@@ -597,6 +598,7 @@ pub fn run() {
             read_session_todos,
             get_analytics_report,
             get_analytics_session_page,
+            get_analytics_workspace,
             get_analytics_revision,
             list_model_pricing,
             sync_model_pricing,
@@ -808,9 +810,7 @@ mod tests {
     };
     use crate::sessions::{configure_msys_stackdump_suppression, merge_msys_options};
     use crate::sisyphus::scan_sisyphus_internal;
-    use crate::stats::{
-        calculate_opencode_session_stats, get_session_stats_internal, parse_session_stats_internal,
-    };
+    use crate::stats::{calculate_opencode_session_stats, get_session_stats_internal};
     use rusqlite::Connection;
     use std::collections::HashMap;
     use std::env;
@@ -1301,14 +1301,16 @@ mod tests {
     }
 
     #[test]
-    fn parse_stats_empty_dir_returns_zero_values() {
+    fn stats_empty_dir_returns_no_data() {
         let _guard = test_lock().lock().expect("failed to lock test mutex");
         let session_dir = unique_test_dir("stats-empty");
         fs::create_dir_all(&session_dir).expect("create session dir");
 
-        let stats = parse_session_stats_internal(&session_dir).expect("stats should parse");
-
-        assert_eq!(stats, SessionStats::default());
+        let connection = rusqlite::Connection::open_in_memory().expect("open metadata");
+        init_db(&connection).expect("initialize metadata");
+        let stats = get_session_stats_internal(&connection, &session_dir.to_string_lossy())
+            .expect("stats source lookup should succeed");
+        assert!(stats.is_none());
 
         fs::remove_dir_all(&session_dir).expect("cleanup session dir");
     }
@@ -1338,6 +1340,7 @@ mod tests {
             init_db(&connection).expect("init db");
             get_session_stats_internal(&connection, &session_dir.to_string_lossy())
                 .expect("stats should parse")
+                .expect("source should have stats")
         });
 
         assert_eq!(stats.output_tokens, 120);
@@ -1379,6 +1382,7 @@ mod tests {
             init_db(&connection).expect("init db");
             get_session_stats_internal(&connection, &session_dir.to_string_lossy())
                 .expect("stats should parse")
+                .expect("source should have stats")
         });
 
         assert_eq!(stats.interaction_count, 1);
@@ -1543,6 +1547,37 @@ mod tests {
 
         fs::remove_dir_all(&root_dir).expect("cleanup root");
         fs::remove_dir_all(&appdata_dir).expect("cleanup appdata");
+    }
+
+    #[test]
+    fn incremental_copilot_keeps_both_active_and_archive_cache_hits() {
+        let root = unique_test_dir("inc-active-archive");
+        let active = root.join("session-state").join("active");
+        let archived = root.join("session-state-archive").join("archived");
+        for path in [&active, &archived] {
+            fs::create_dir_all(path).unwrap();
+            fs::write(path.join("workspace.yaml"), "summary: From disk\n").unwrap();
+        }
+        let connection = rusqlite::Connection::open_in_memory().unwrap();
+        init_db(&connection).unwrap();
+        let mut cache = empty_copilot_cache();
+        let scan_both = |cache: &mut ProviderCache| {
+            scan_copilot_incremental_internal(active.parent().unwrap(), false, &connection, cache)
+                .unwrap();
+            scan_copilot_incremental_internal(archived.parent().unwrap(), true, &connection, cache)
+                .unwrap();
+        };
+        scan_both(&mut cache);
+        for session in &mut cache.sessions {
+            session.summary = Some("Cached".to_string());
+        }
+        scan_both(&mut cache);
+        assert_eq!(cache.sessions.len(), 2);
+        assert!(cache
+            .sessions
+            .iter()
+            .all(|session| session.summary.as_deref() == Some("Cached")));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

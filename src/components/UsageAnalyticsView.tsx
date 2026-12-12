@@ -7,13 +7,14 @@ import type {
   AnalyticsCoverageStatus,
   AnalyticsQuery,
   AnalyticsReport,
-  AnalyticsSessionDetail,
   AnalyticsSessionPage,
+  AnalyticsSessionSort,
   AnalyticsTokenField,
   ManualModelPricingInput,
   ModelPricingEntry,
   ProjectGroup,
   QuotaSnapshot,
+  SessionStats,
 } from "../types";
 import { AnalyticsRankingList } from "./AnalyticsRankingList";
 import { AnalyticsSessionDrawer } from "./AnalyticsSessionDrawer";
@@ -39,7 +40,10 @@ export type UsageAnalyticsViewProps = {
   sessionPage: AnalyticsSessionPage | undefined;
   pageNumber: number;
   pageSize: number;
-  isStaleResult: boolean;
+  sessionSort: AnalyticsSessionSort;
+  onSessionSortChange: (sort: AnalyticsSessionSort) => void;
+  snapshotKey: string;
+  isRetainedSnapshot: boolean;
   availableProviders: string[];
   projects: ProjectGroup[];
   models: string[];
@@ -53,6 +57,8 @@ export type UsageAnalyticsViewProps = {
   onPageChange: (page: number) => void;
   onPageSizeChange: (pageSize: number) => void;
   onOpenSession: (provider: string, sessionId: string) => void;
+  getSessionTitle: (provider: string, sessionId: string) => string;
+  onLoadSessionStats: (provider: string, sessionId: string) => Promise<SessionStats | null>;
   quotaSnapshots: QuotaSnapshot[];
   quotaEnabled: boolean;
   quotaError: string | null;
@@ -128,33 +134,16 @@ function isValidDate(value: string): boolean {
   return Number.isFinite(timestamp) && new Date(timestamp).toISOString().slice(0, 10) === value;
 }
 
-function sameStringValues(left: string[], right: string[]): boolean {
-  return left.length === right.length && left.every((value) => right.includes(value));
-}
-
-function sameAnalyticsQuery(left: AnalyticsQuery, right: AnalyticsQuery): boolean {
-  return left.startDate === right.startDate
-    && left.endDate === right.endDate
-    && left.timeZone === right.timeZone
-    && left.groupBy === right.groupBy
-    && sameStringValues(left.providers, right.providers)
-    && left.cwd === right.cwd
-    && left.model === right.model
-    && sameStringValues(left.cwds, right.cwds)
-    && sameStringValues(left.models, right.models)
-    && left.includeArchived === right.includeArchived
-    && left.metric === right.metric
-    && left.tokenField === right.tokenField
-    && left.breakdown === right.breakdown;
-}
-
 export function UsageAnalyticsView({
   query,
   report,
   sessionPage,
   pageNumber,
   pageSize,
-  isStaleResult,
+  sessionSort,
+  onSessionSortChange,
+  snapshotKey,
+  isRetainedSnapshot,
   availableProviders,
   projects,
   models,
@@ -168,6 +157,8 @@ export function UsageAnalyticsView({
   onPageChange,
   onPageSizeChange,
   onOpenSession,
+  getSessionTitle,
+  onLoadSessionStats,
   quotaSnapshots,
   quotaEnabled,
   quotaError,
@@ -189,27 +180,21 @@ export function UsageAnalyticsView({
   const { t, locale } = useI18n();
   const [draftStartDate, setDraftStartDate] = useState(query?.startDate ?? "");
   const [draftEndDate, setDraftEndDate] = useState(query?.endDate ?? "");
-  const [resultQuery, setResultQuery] = useState(query);
-  const [showPreviousQueryHint, setShowPreviousQueryHint] = useState(false);
   const [showPricingPage, setShowPricingPage] = useState(false);
   const [drilldownBaseQuery, setDrilldownBaseQuery] = useState<AnalyticsQuery | null>(null);
-  const [selectedSession, setSelectedSession] = useState<AnalyticsSessionDetail | null>(null);
+  const [selection, setSelection] = useState<{
+    snapshotKey: string;
+    provider: string;
+    sessionId: string;
+  } | null>(null);
+  const selectedSession = selection?.snapshotKey === snapshotKey
+    ? sessionPage?.items.find((item) => item.provider === selection.provider && item.sessionId === selection.sessionId)
+    : undefined;
   const detailTriggerRef = useRef<HTMLButtonElement | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const wasDrawerOpen = useRef(false);
   const committedStartDate = query?.startDate;
   const committedEndDate = query?.endDate;
-  const isPreviousQueryDisplayed = Boolean(
-    query && resultQuery && isStaleResult && !sameAnalyticsQuery(resultQuery, query),
-  );
-
-  useEffect(() => {
-    setShowPreviousQueryHint(false);
-    if (!isPreviousQueryDisplayed) return;
-
-    const timeout = window.setTimeout(() => setShowPreviousQueryHint(true), 250);
-    return () => window.clearTimeout(timeout);
-  }, [isPreviousQueryDisplayed]);
 
   useEffect(() => {
     if (!committedStartDate || !committedEndDate) return;
@@ -218,20 +203,17 @@ export function UsageAnalyticsView({
   }, [committedStartDate, committedEndDate]);
 
   useEffect(() => {
-    if (query && report && !isStaleResult) setResultQuery(query);
-  }, [isStaleResult, query, report]);
-
-  useEffect(() => {
     if (selectedSession) {
       wasDrawerOpen.current = true;
       const handleKeyDown = (event: KeyboardEvent) => {
-        if (event.key === "Escape") setSelectedSession(null);
+        if (event.key === "Escape") setSelection(null);
       };
       window.addEventListener("keydown", handleKeyDown);
       return () => window.removeEventListener("keydown", handleKeyDown);
     }
     if (wasDrawerOpen.current) {
       wasDrawerOpen.current = false;
+      setSelection(null);
       window.setTimeout(() => detailTriggerRef.current?.focus(), 0);
     }
   }, [selectedSession]);
@@ -520,16 +502,10 @@ export function UsageAnalyticsView({
           </button>
         </div>
       ) : null}
-      {isPreviousQueryDisplayed && showPreviousQueryHint && resultQuery ? (
+      {isRetainedSnapshot ? (
         <p className="analytics-stale-hint" role="status" aria-live="polite">
-          {t("analytics.workspace.previousRange", {
-            startDate: resultQuery.startDate,
-            endDate: resultQuery.endDate,
-          })}
+          {t("analytics.workspace.retainedSnapshot")}
         </p>
-      ) : null}
-      {sessionPage?.status === "stale_revision" ? (
-        <p className="analytics-filter-hint" role="status">{t("analytics.workspace.staleRevision")}</p>
       ) : null}
       {isLoading && !report ? (
         <p className="analytics-empty-state" role="status">{t("analytics.actions.loading")}</p>
@@ -672,22 +648,25 @@ export function UsageAnalyticsView({
                   : t("analytics.metrics.costPoints")}
             />
           </div>
-          <AnalyticsSessionList
-            page={sessionPage}
-            pageNumber={pageNumber}
-            pageSize={pageSize}
-            metric={query.metric}
-            tokenField={query.tokenField}
-            onPageChange={onPageChange}
-            onPageSizeChange={onPageSizeChange}
-            onSelect={(detail, trigger) => {
-              detailTriggerRef.current = trigger;
-              setSelectedSession(detail);
-            }}
-          />
         </>
       ) : null}
-      {!isPreviousQueryDisplayed && report?.coverage.providers.some((provider) => provider.status !== "complete") ? (
+      <AnalyticsSessionList
+        page={sessionPage}
+        pageNumber={pageNumber}
+        pageSize={pageSize}
+        isLoading={isLoading}
+        sort={sessionSort}
+        onSortChange={onSessionSortChange}
+        metric={query.metric}
+        tokenField={query.tokenField}
+        onPageChange={onPageChange}
+        onPageSizeChange={onPageSizeChange}
+        onSelect={(detail, trigger) => {
+          detailTriggerRef.current = trigger;
+          setSelection({ snapshotKey, provider: detail.provider, sessionId: detail.sessionId });
+        }}
+      />
+      {report?.coverage.providers.some((provider) => provider.status !== "complete") ? (
         <ul className="analytics-coverage-list" aria-label={t("analytics.coverage.title")}>
           {report.coverage.providers
             .filter((provider) => provider.status !== "complete")
@@ -721,11 +700,14 @@ export function UsageAnalyticsView({
       </details>
       {selectedSession ? (
         <AnalyticsSessionDrawer
+          key={JSON.stringify([selectedSession.provider, selectedSession.sessionId])}
           detail={selectedSession}
+          sessionTitle={getSessionTitle(selectedSession.provider, selectedSession.sessionId)}
+          onLoadSessionStats={() => onLoadSessionStats(selectedSession.provider, selectedSession.sessionId)}
           closeButtonRef={closeButtonRef}
-          onClose={() => setSelectedSession(null)}
+          onClose={() => setSelection(null)}
           onOpenSession={(provider, sessionId) => {
-            setSelectedSession(null);
+            setSelection(null);
             onOpenSession(provider, sessionId);
           }}
         />

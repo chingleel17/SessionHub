@@ -221,6 +221,13 @@ pub(crate) enum AnalyticsDetailStatus {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum AnalyticsSessionSort {
     EventTimeDesc,
+    EventTimeAsc,
+    UsageDesc,
+    UsageAsc,
+    ModelAsc,
+    ModelDesc,
+    DurationAsc,
+    DurationDesc,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -233,8 +240,11 @@ pub(crate) struct AnalyticsSessionDetail {
     pub(crate) model: Option<String>,
     pub(crate) first_event_at: Option<String>,
     pub(crate) last_event_at: Option<String>,
+    pub(crate) duration_minutes: Option<u64>,
     pub(crate) values: AnalyticsValues,
+    pub(crate) range_has_copilot: bool,
     pub(crate) session_summary_only: Option<AnalyticsValues>,
+    pub(crate) summary_has_copilot: bool,
     pub(crate) status: AnalyticsCoverageStatus,
 }
 
@@ -247,6 +257,14 @@ pub(crate) struct AnalyticsSessionPage {
     pub(crate) page_size: u32,
     pub(crate) total_count: u64,
     pub(crate) items: Vec<AnalyticsSessionDetail>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AnalyticsWorkspaceSnapshot {
+    pub(crate) report: AnalyticsReport,
+    pub(crate) session_page: AnalyticsSessionPage,
+    pub(crate) duration_revision: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

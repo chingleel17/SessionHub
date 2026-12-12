@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { hashKey, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -14,8 +14,8 @@ import type {
   AgentsRootLinkStatus,
   AnalyticsQuery,
   AnalyticsReport,
-  AnalyticsSessionPage,
   AnalyticsSessionSort,
+  AnalyticsWorkspaceSnapshot,
   AppSettings,
   BridgeEventLogEntry,
   CommandsScanResult,
@@ -52,6 +52,10 @@ import type {
   ToolAvailability,
 } from "./types";
 import { formatDateTime } from "./utils/formatDate";
+import { filterVisibleSessions, findSessionSource, includeSourceProject, type SessionIdentity } from "./utils/sessionCatalog";
+import { getSessionTitle } from "./utils/sessionTitle";
+import { getSessionStatsDirectories, loadSessionStats, SESSION_STATS_STALE_TIME, supportsSessionStats } from "./utils/sessionStatsCache";
+import { isConsistentAnalyticsSnapshot, restrictAnalyticsProviders, selectAnalyticsSnapshot, type RetainedAnalyticsSnapshot } from "./utils/analyticsWorkspace";
 import { parseTaskProgress } from "./utils/parseTaskProgress";
 import { rebuildPinnedProjectOrder } from "./utils/reorderPinnedProjects";
 import { resolveErrorMessage } from "./utils/resolveErrorMessage";
@@ -279,8 +283,12 @@ function App() {
 
   const [openProjectKeys, setOpenProjectKeys] = useState<string[]>([]);
   const [activeView, setActiveView] = useState<string>("dashboard");
+  const [analyticsSourceTarget, setAnalyticsSourceTarget] = useState<SessionIdentity | null>(null);
   const [analyticsQueryByScope, setAnalyticsQueryByScope] = useState<Record<string, AnalyticsQuery>>({});
   const [analyticsPageByScope, setAnalyticsPageByScope] = useState<Record<string, number>>({});
+  const [analyticsSortByScope, setAnalyticsSortByScope] = useState<Record<string, AnalyticsSessionSort>>({});
+  const [analyticsDurationRevision, setAnalyticsDurationRevision] = useState(0);
+  const [retainedAnalyticsSnapshot, setRetainedAnalyticsSnapshot] = useState<RetainedAnalyticsSnapshot | null>(null);
   const [analyticsPageSize, setAnalyticsPageSize] = useState(10);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [showEmptySessions, setShowEmptySessions] = useState(false);
@@ -398,14 +406,13 @@ function App() {
       settingsQuery.data?.codexRoot ?? "",
       settingsQuery.data?.claudeRoot ?? "",
       settingsQuery.data?.antigravityRoot ?? "",
-      settingsQuery.data?.showArchived ?? false,
       settingsQuery.data?.enabledProviders ?? [],
     ],
     enabled: Boolean(settingsQuery.data),
     staleTime: Infinity,
     queryFn: async () => {
       const sessions = await invoke<SessionInfo[]>("get_sessions_cached", {
-        showArchived: settingsQuery.data?.showArchived,
+        showArchived: true,
         enabledProviders: settingsQuery.data?.enabledProviders,
       });
       const roots: Record<string, string | undefined> = {
@@ -422,16 +429,19 @@ function App() {
     },
   });
 
-  const sessionsKey = [
+  const sessionsKey = useMemo(() => [
       "sessions",
       settingsQuery.data?.copilotRoot ?? "",
       settingsQuery.data?.opencodeRoot ?? "",
       settingsQuery.data?.codexRoot ?? "",
       settingsQuery.data?.claudeRoot ?? "",
       settingsQuery.data?.antigravityRoot ?? "",
-      settingsQuery.data?.showArchived ?? false,
       settingsQuery.data?.enabledProviders ?? [],
-  ] as const;
+  ] as const, [settingsQuery.data]);
+  const analyticsSourceSettingsKey = hashKey([
+    ...sessionsKey.slice(1, -1),
+    [...(settingsQuery.data?.enabledProviders ?? [])].sort(),
+  ]);
   const sessionsScanQuery = useQuery({
     queryKey: sessionsKey,
     enabled: Boolean(settingsQuery.data),
@@ -444,15 +454,23 @@ function App() {
         codexRoot: settingsQuery.data?.codexRoot,
         claudeRoot: settingsQuery.data?.claudeRoot,
         antigravityRoot: settingsQuery.data?.antigravityRoot,
-        showArchived: settingsQuery.data?.showArchived,
+        // The persisted catalog also backs analytics; hide archives only in the list.
+        showArchived: true,
         enabledProviders: settingsQuery.data?.enabledProviders,
         forceFull,
+        analyticsScopeKey: analyticsSourceSettingsKey,
       });
     }),
   });
+  const sessionCatalog = sessionsScanQuery.data?.sessions ?? sessionsCachedQuery.data;
+  const showArchivedSessions = settingsQuery.data?.showArchived ?? false;
+  const visibleSessions = useMemo(
+    () => filterVisibleSessions(sessionCatalog, showArchivedSessions),
+    [sessionCatalog, showArchivedSessions],
+  );
   const sessionsQuery = {
     ...sessionsScanQuery,
-    data: sessionsScanQuery.data?.sessions ?? sessionsCachedQuery.data,
+    data: visibleSessions,
     isLoading: sessionsScanQuery.isLoading && !sessionsCachedQuery.data,
   };
   const failedProviders = sessionsScanQuery.data?.failedProviders ?? [];
@@ -565,6 +583,7 @@ function App() {
       .then((count) => {
         if (count > 0) {
           void queryClient.invalidateQueries({ queryKey: ["session_stats_all"] });
+          void queryClient.invalidateQueries({ queryKey: ["session_stats"] });
         }
       })
       .catch((error) => console.warn("[stats-backfill] trigger failed:", error));
@@ -864,6 +883,7 @@ function App() {
 
   const clearOpenProjects = () => {
     const nonPinned = openProjectKeys.filter((k) => !pinnedProjects.includes(k));
+    if (analyticsSourceProject && nonPinned.includes(analyticsSourceProject.key)) setAnalyticsSourceTarget(null);
     setOpenProjectKeys((v) => v.filter((k) => pinnedProjects.includes(k)));
     if (nonPinned.includes(activeView)) setActiveView("dashboard");
   };
@@ -887,6 +907,20 @@ function App() {
     [sessionsQuery.data, uncategorizedLabel, locale],
   );
 
+  const analyticsSourceProject = useMemo(() => {
+    if (!analyticsSourceTarget) return null;
+    const source = findSessionSource(sessionCatalog, analyticsSourceTarget);
+    if (!source?.isArchived) return null;
+    return buildProjectGroups([source], uncategorizedLabel, locale)[0];
+  }, [analyticsSourceTarget, sessionCatalog, uncategorizedLabel, locale]);
+
+  const navigationProjects = useMemo(
+    () => analyticsSourceProject && !showArchivedSessions
+      ? includeSourceProject(groupedProjects, analyticsSourceProject)
+      : groupedProjects,
+    [analyticsSourceProject, groupedProjects, showArchivedSessions],
+  );
+
   const reorderPinnedProjects = (nextVisibleKeys: string[]) => {
     const current = pinnedProjectsRef.current;
     const visibleKeys = current.filter((projectKey) =>
@@ -907,7 +941,7 @@ function App() {
   }, [groupedProjects, openProjectKeys, pinnedProjects]);
 
   useEffect(() => {
-    const availableProjectKeys = new Set(groupedProjects.map((project) => project.key));
+    const availableProjectKeys = new Set(navigationProjects.map((project) => project.key));
     const normalizedPinnedKeys = pinnedProjects.filter((projectKey) => availableProjectKeys.has(projectKey));
 
     setOpenProjectKeys((current) => {
@@ -933,18 +967,27 @@ function App() {
     ) {
       setActiveView("dashboard");
     }
-  }, [activeView, groupedProjects, pinnedProjects]);
+  }, [activeView, navigationProjects, pinnedProjects]);
 
   const activeProject = useMemo(
-    () => groupedProjects.find((p) => p.key === activeView) ?? null,
-    [activeView, groupedProjects],
+    () => navigationProjects.find((p) => p.key === activeView) ?? null,
+    [activeView, navigationProjects],
   );
   const isProjectAnalyticsActive = activeProject !== null
     && getProjectSubTabState(activeProject.key).activeSubTab === "analytics";
   const isAnalyticsWorkspaceActive = activeView === "analytics" || isProjectAnalyticsActive;
   const analyticsScopeKey = activeProject ? `project:${activeProject.pathLabel}` : "global";
-  const activeAnalyticsQuery = analyticsQueryByScope[analyticsScopeKey] ?? null;
+  const savedAnalyticsQuery = analyticsQueryByScope[analyticsScopeKey];
+  const appliedAnalyticsProviders = settingsQuery.data?.enabledProviders;
+  const activeAnalyticsQuery = useMemo(() => savedAnalyticsQuery && appliedAnalyticsProviders
+    ? restrictAnalyticsProviders(savedAnalyticsQuery, appliedAnalyticsProviders)
+    : null, [savedAnalyticsQuery, appliedAnalyticsProviders]);
   const activeAnalyticsPage = analyticsPageByScope[analyticsScopeKey] ?? 1;
+  const activeAnalyticsSort = analyticsSortByScope[analyticsScopeKey] ?? "event_time_desc";
+  const updateAnalyticsSessionSort = (sort: AnalyticsSessionSort) => {
+    setAnalyticsSortByScope((previous) => ({ ...previous, [analyticsScopeKey]: sort }));
+    setAnalyticsPageByScope((previous) => ({ ...previous, [analyticsScopeKey]: 1 }));
+  };
   const updateActiveAnalyticsQuery = useCallback((query: AnalyticsQuery) => {
     const scopedQuery = activeProject ? { ...query, cwd: activeProject.pathLabel } : query;
     setAnalyticsQueryByScope((previous) => ({ ...previous, [analyticsScopeKey]: scopedQuery }));
@@ -952,7 +995,7 @@ function App() {
   }, [activeProject, analyticsScopeKey]);
 
   useEffect(() => {
-    if (!isAnalyticsWorkspaceActive || activeAnalyticsQuery) return;
+    if (!isAnalyticsWorkspaceActive || savedAnalyticsQuery || !appliedAnalyticsProviders) return;
     const timeZone = resolveAnalyticsTimeZone(false);
     if (!timeZone) return;
     const cwd = activeProject?.pathLabel ?? null;
@@ -963,78 +1006,66 @@ function App() {
         [analyticsScopeKey]: {
           ...createDefaultAnalyticsQuery(
           timeZone,
-          settingsForm.enabledProviders,
+          appliedAnalyticsProviders,
           ),
           cwd,
         },
       };
     });
-  }, [activeAnalyticsQuery, activeProject, analyticsScopeKey, isAnalyticsWorkspaceActive, settingsForm.enabledProviders]);
+  }, [savedAnalyticsQuery, activeProject, analyticsScopeKey, isAnalyticsWorkspaceActive, appliedAnalyticsProviders]);
 
-  const analyticsSourceSettingsKey = {
-    copilotRoot: settingsForm.copilotRoot,
-    opencodeRoot: settingsForm.opencodeRoot,
-    codexRoot: settingsForm.codexRoot,
-    claudeRoot: settingsForm.claudeRoot,
-    antigravityRoot: settingsForm.antigravityRoot,
-    enabledProviders: [...settingsForm.enabledProviders].sort(),
-  };
+  const analyticsCatalogReady = sessionsScanQuery.isSuccess
+    && !failedProviders.some((provider) => activeAnalyticsQuery?.providers.includes(provider));
   const analyticsRevisionQuery = useQuery({
     queryKey: ["analyticsRevision"],
-    queryFn: () => invoke<number>("get_analytics_revision"),
+    queryFn: async () => {
+      const revision = await invoke<number>("get_analytics_revision");
+      return Math.max(revision, queryClient.getQueryData<number>(["analyticsRevision"]) ?? 0);
+    },
     enabled: isAnalyticsWorkspaceActive
       || (activeView === "dashboard" && !settingsForm.analyticsPanelCollapsed),
     staleTime: Number.POSITIVE_INFINITY,
   });
-  const analyticsRevision = analyticsRevisionQuery.data ?? 0;
-  const analyticsReportQuery = useQuery({
-    queryKey: [
-      "analyticsReport",
-      analyticsScopeKey,
-      analyticsSourceSettingsKey,
-      activeAnalyticsQuery,
-      analyticsRevision,
-    ],
-    queryFn: () => {
+  const analyticsRevision = Math.max(analyticsRevisionQuery.data ?? 0, sessionsScanQuery.data?.analyticsRevision ?? 0);
+  const analyticsSnapshotKey = hashKey([
+    analyticsScopeKey, analyticsSourceSettingsKey, activeAnalyticsQuery,
+    activeAnalyticsPage, analyticsPageSize, activeAnalyticsSort,
+  ]);
+  const analyticsRefreshMs = (settingsForm.analyticsRefreshInterval ?? 30) * 60_000;
+  const analyticsWorkspaceQuery = useQuery({
+    queryKey: ["analyticsWorkspace", analyticsSnapshotKey, analyticsRevision, analyticsDurationRevision],
+    queryFn: async ({ signal }) => {
       if (!activeAnalyticsQuery) throw new Error(t("analytics.error.timeZoneUnavailable"));
-      return invoke<AnalyticsReport>("get_analytics_report", { query: activeAnalyticsQuery });
-    },
-    placeholderData: (previousData) => previousData,
-    retry: false,
-    enabled: isAnalyticsWorkspaceActive && activeAnalyticsQuery !== null && analyticsRevisionQuery.isSuccess,
-    staleTime: (settingsForm.analyticsRefreshInterval ?? 30) * 60_000,
-    refetchInterval: isAnalyticsWorkspaceActive
-      ? (settingsForm.analyticsRefreshInterval ?? 30) * 60_000
-      : false,
-  });
-  const analyticsSessionPageQuery = useQuery({
-    queryKey: [
-      "analyticsSessionPage",
-      analyticsScopeKey,
-      analyticsSourceSettingsKey,
-      activeAnalyticsQuery,
-      analyticsReportQuery.data?.revision ?? analyticsRevision,
-      activeAnalyticsPage,
-      analyticsPageSize,
-      "event_time_desc",
-    ],
-    queryFn: () => {
-      if (!activeAnalyticsQuery) throw new Error(t("analytics.error.timeZoneUnavailable"));
-      return invoke<AnalyticsSessionPage>("get_analytics_session_page", {
+      const snapshot = await invoke<AnalyticsWorkspaceSnapshot>("get_analytics_workspace", {
         query: activeAnalyticsQuery,
-        requestedRevision: analyticsReportQuery.data?.revision ?? analyticsRevision,
         page: activeAnalyticsPage,
         pageSize: analyticsPageSize,
-        sort: "event_time_desc" satisfies AnalyticsSessionSort,
+        sort: activeAnalyticsSort,
+        sourceScope: analyticsSourceSettingsKey,
       });
+      signal.throwIfAborted();
+      if (!isConsistentAnalyticsSnapshot(snapshot, analyticsRevision, activeAnalyticsPage, analyticsPageSize)
+        || snapshot.durationRevision < analyticsDurationRevision) {
+        throw new Error(t("analytics.workspace.staleRevision"));
+      }
+      return snapshot;
     },
-    enabled: isAnalyticsWorkspaceActive
-      && activeAnalyticsQuery !== null
-      && Boolean(analyticsReportQuery.data)
-      && !analyticsReportQuery.isPlaceholderData,
-    staleTime: (settingsForm.analyticsRefreshInterval ?? 30) * 60_000,
+    enabled: isAnalyticsWorkspaceActive && activeAnalyticsQuery !== null && analyticsRevisionQuery.isSuccess && analyticsCatalogReady,
+    staleTime: analyticsRefreshMs,
+    refetchInterval: isAnalyticsWorkspaceActive ? analyticsRefreshMs : false,
     retry: false,
   });
+  const currentAnalyticsSnapshot = analyticsWorkspaceQuery.data;
+  useEffect(() => {
+    if (isAnalyticsWorkspaceActive && currentAnalyticsSnapshot) {
+      setRetainedAnalyticsSnapshot({ key: analyticsSnapshotKey, snapshot: currentAnalyticsSnapshot });
+    }
+  }, [isAnalyticsWorkspaceActive, analyticsSnapshotKey, currentAnalyticsSnapshot]);
+  const analyticsSnapshot = selectAnalyticsSnapshot(analyticsSnapshotKey, currentAnalyticsSnapshot, retainedAnalyticsSnapshot);
+  const analyticsLoadError = analyticsWorkspaceQuery.error ?? analyticsRevisionQuery.error;
+  const analyticsErrorMessage = (!analyticsCatalogReady ? sessionRefreshNotice : null) ?? (analyticsLoadError
+    ? resolveErrorMessage(analyticsLoadError, t("analytics.error.loadFailed"))
+    : null);
   const modelPricingQuery = useQuery({
     queryKey: ["modelPricing"],
     queryFn: () => invoke<ModelPricingEntry[]>("list_model_pricing"),
@@ -1051,8 +1082,8 @@ function App() {
     onSuccess: (entries) => {
       queryClient.setQueryData(["modelPricing"], entries);
       void queryClient.invalidateQueries({ queryKey: ["analyticsRevision"] });
-      void queryClient.invalidateQueries({ queryKey: ["analyticsReport"] });
-      void queryClient.invalidateQueries({ queryKey: ["analyticsSessionPage"] });
+      void queryClient.invalidateQueries({ queryKey: ["analyticsWorkspace"] });
+      void queryClient.invalidateQueries({ queryKey: ["analyticsReport", "dashboard"] });
       showToast(t("pricing.syncSuccess"));
     },
     onError: (error) => showToast(resolveErrorMessage(error, t("pricing.error.sync"))),
@@ -1071,25 +1102,21 @@ function App() {
   });
 
   useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    void listen<number>("analytics-revision-updated", (event) => {
-      queryClient.setQueryData(["analyticsRevision"], event.payload);
+    let disposed = false;
+    const revisionListener = listen<number>("analytics-revision-updated", ({ payload }) => {
+      if (disposed) return;
+      queryClient.setQueryData<number>(["analyticsRevision"], (revision) => Math.max(revision ?? 0, payload));
       void queryClient.invalidateQueries({ queryKey: ["modelPricing"] });
-      void queryClient.invalidateQueries({ queryKey: ["analyticsReport"] });
-      void queryClient.invalidateQueries({ queryKey: ["analyticsSessionPage"] });
-    }).then((stopListening) => {
-      unlisten = stopListening;
     }).catch(() => undefined);
-    return () => unlisten?.();
+    const durationListener = listen<number>("analytics-duration-updated", ({ payload }) => {
+      if (!disposed) setAnalyticsDurationRevision((revision) => Math.max(revision, payload));
+    }).catch(() => undefined);
+    return () => {
+      disposed = true;
+      void revisionListener.then((stop) => stop?.());
+      void durationListener.then((stop) => stop?.());
+    };
   }, [queryClient]);
-
-  useEffect(() => {
-    const result = analyticsSessionPageQuery.data;
-    if (result?.status !== "stale_revision") return;
-    queryClient.setQueryData(["analyticsRevision"], result.revision);
-    setAnalyticsPageByScope((previous) => ({ ...previous, [analyticsScopeKey]: 1 }));
-    void queryClient.invalidateQueries({ queryKey: ["analyticsReport"] });
-  }, [analyticsScopeKey, analyticsSessionPageQuery.data, queryClient]);
 
   const handleUseUtcFallback = () => {
     updateActiveAnalyticsQuery(createDefaultAnalyticsQuery("UTC", settingsForm.enabledProviders));
@@ -1151,6 +1178,8 @@ function App() {
     activePlanSession,
     activeProject,
     copilotRoot: settingsQuery.data?.copilotRoot,
+    sessionQueryKey: sessionsKey,
+    copilotEnabled: settingsQuery.data?.enabledProviders.includes("copilot") ?? false,
     queryClient,
     sessionsDataRef,
     refreshProjectPlansSpecs,
@@ -1176,28 +1205,21 @@ function App() {
   );
 
   const allSessionDirs = useMemo(
-    () => (sessionsQuery.data ?? [])
-      .filter((session) => session.provider !== "codex" && Boolean(session.sessionDir))
-      .map((session) => session.sessionDir)
-      .sort((left, right) => left.localeCompare(right)),
-    [sessionsQuery.data],
+    () => getSessionStatsDirectories(sessionCatalog),
+    [sessionCatalog],
   );
 
+  const sessionStatsKey = ["session_stats_all", allSessionDirs] as const;
   const sessionStatsQuery = useQuery({
-    queryKey: ["session_stats_all", allSessionDirs],
+    queryKey: sessionStatsKey,
     enabled: allSessionDirs.length > 0,
-    staleTime: 60_000,
+    staleTime: SESSION_STATS_STALE_TIME,
     queryFn: () => invoke<Record<string, SessionStats>>("get_all_session_stats", { sessionDirs: allSessionDirs }),
     refetchInterval: (query: { state: { data?: Record<string, SessionStats> } }) =>
       Object.values(query.state.data ?? {}).some((stats) => stats.isLive) ? 30_000 : false,
   });
 
-  const sessionStatsMap = useMemo(
-    () => Object.fromEntries(
-      (sessionsQuery.data ?? []).map((session) => [session.id, sessionStatsQuery.data?.[session.sessionDir]]),
-    ) as Record<string, SessionStats | undefined>,
-    [sessionStatsQuery.data, sessionsQuery.data],
-  );
+  const sessionStatsMap = sessionStatsQuery.data ?? {};
 
   const analyticsModelOptions = useMemo(
     () => [...new Set((modelPricingQuery.data ?? [])
@@ -1208,9 +1230,9 @@ function App() {
 
   const sessionStatsLoadingMap = useMemo(
     () => Object.fromEntries(
-      (sessionsQuery.data ?? []).map((session) => [session.id, session.provider !== "codex" ? sessionStatsQuery.isLoading : false]),
+      (sessionCatalog ?? []).map((session) => [session.sessionDir, supportsSessionStats(session) && sessionStatsQuery.isLoading]),
     ) as Record<string, boolean | undefined>,
-    [sessionStatsQuery.isLoading, sessionsQuery.data],
+    [sessionStatsQuery.isLoading, sessionCatalog],
   );
 
   const sessionTodoQueries = useQueries({
@@ -1219,7 +1241,7 @@ function App() {
       queryFn: () => readSessionTodos(session.sessionDir),
       staleTime: 60_000,
       enabled: session.provider === "copilot" && Boolean(session.sessionDir),
-      refetchInterval: () => (sessionStatsMap[session.id]?.isLive ? 30_000 : false),
+      refetchInterval: () => (sessionStatsMap[session.sessionDir]?.isLive ? 30_000 : false),
     })),
   });
 
@@ -1950,11 +1972,11 @@ function App() {
     () => dashboardTimeZone
       ? createDashboardAnalyticsQuery(
         dashboardTimeZone,
-        settingsForm.enabledProviders,
+        appliedAnalyticsProviders ?? [],
         dashboardPeriod,
       )
       : null,
-    [dashboardPeriod, dashboardTimeZone, settingsForm.enabledProviders],
+    [dashboardPeriod, dashboardTimeZone, appliedAnalyticsProviders],
   );
   const dashboardReportQuery = useQuery({
     queryKey: [
@@ -1966,13 +1988,18 @@ function App() {
     ],
     queryFn: () => {
       if (!dashboardAnalyticsQuery) throw new Error(t("analytics.error.timeZoneUnavailable"));
-      return invoke<AnalyticsReport>("get_analytics_report", { query: dashboardAnalyticsQuery });
+      return invoke<AnalyticsReport>("get_analytics_report", {
+        query: dashboardAnalyticsQuery, sourceScope: analyticsSourceSettingsKey,
+      });
     },
-    placeholderData: (previousData) => previousData,
+    placeholderData: (previousData, previousQuery) =>
+      previousQuery?.queryKey[2] === analyticsSourceSettingsKey ? previousData : undefined,
     retry: false,
     enabled: activeView === "dashboard"
       && !settingsForm.analyticsPanelCollapsed
       && dashboardAnalyticsQuery !== null
+      && sessionsScanQuery.isSuccess
+      && !failedProviders.some((provider) => dashboardAnalyticsQuery.providers.includes(provider))
       && analyticsRevisionQuery.isSuccess,
     staleTime: (settingsForm.analyticsRefreshInterval ?? 30) * 60_000,
     refetchInterval: activeView === "dashboard" && !settingsForm.analyticsPanelCollapsed
@@ -2054,15 +2081,51 @@ function App() {
     setActiveView("analytics");
   };
 
+  const findAnalyticsSession = (provider: string, sessionId: string) =>
+    findSessionSource(sessionCatalog, { provider, id: sessionId });
+
+  const getAnalyticsSessionTitle = (provider: string, sessionId: string) => {
+    const session = findAnalyticsSession(provider, sessionId);
+    return session ? getSessionTitle(session) : sessionId;
+  };
+
+  const loadAnalyticsSessionStats = (provider: string, sessionId: string) =>
+    loadSessionStats(queryClient, sessionStatsKey, findAnalyticsSession(provider, sessionId), (sessionDir) =>
+      invoke<SessionStats | null>("get_session_stats", { sessionDir }));
+
+  const retryAnalytics = () => {
+    if (!analyticsCatalogReady) refreshSessions();
+    else if (analyticsRevisionQuery.isError) void analyticsRevisionQuery.refetch();
+    else void analyticsWorkspaceQuery.refetch();
+  };
+
+  const refreshAnalytics = async () => {
+    await sessionsQuery.refetch();
+    try {
+      await syncModelPricingMutation.mutateAsync();
+    } catch {
+      // The pricing mutation reports its own error; still refresh usage.
+    }
+    await queryClient.invalidateQueries({ queryKey: ["analyticsWorkspace"] });
+  };
+
+  const isAnalyticsLoading = !analyticsSnapshot
+    && (sessionsQuery.isFetching || analyticsRevisionQuery.isLoading || analyticsWorkspaceQuery.isLoading);
+  const isAnalyticsRefreshing = sessionsQuery.isFetching || analyticsRevisionQuery.isFetching
+    || analyticsWorkspaceQuery.isFetching || syncModelPricingMutation.isPending;
+
   const handleOpenAnalyticsSession = (provider: string, sessionId: string) => {
-    const session = sessionsQuery.data?.find(
-      (item) => item.provider === provider && item.id === sessionId,
-    );
+    const session = findAnalyticsSession(provider, sessionId);
     if (!session) {
       showToast(t("analytics.sessionDetail.sessionUnavailable"));
       return;
     }
-    openProjectTab(getProjectKey(session, uncategorizedLabel));
+    const projectKey = getProjectKey(session, uncategorizedLabel);
+    if (session.isArchived && !showArchivedSessions) {
+      setAnalyticsSourceTarget({ provider, id: sessionId });
+      handleSubTabStateChange(projectKey, { ...getProjectSubTabState(projectKey), activeSubTab: "sessions" });
+    }
+    openProjectTab(projectKey);
   };
 
   const closeProjectPicker = useCallback(() => {
@@ -2086,6 +2149,7 @@ function App() {
   };
 
   const closeProjectTab = (projectKey: string) => {
+    if (analyticsSourceProject?.key === projectKey) setAnalyticsSourceTarget(null);
     setOpenProjectKeys((v) => v.filter((k) => k !== projectKey));
     setActiveView((v) => (v === projectKey ? "dashboard" : v));
   };
@@ -2500,7 +2564,7 @@ function App() {
         lastRealtimeSyncAt={lastRealtimeSyncAt}
         sessionsIsFetching={sessionsQuery.isFetching}
         pinnedProjects={pinnedProjects}
-        projectGroups={groupedProjects}
+        projectGroups={navigationProjects}
         openProjectKeys={openProjectKeys}
         onNavigate={(view) => setActiveView(view)}
         onOpenProject={openProjectTab}
@@ -2600,23 +2664,22 @@ function App() {
           {activeView === "analytics" ? (
             <UsageAnalyticsView
               query={activeAnalyticsQuery}
-              report={analyticsReportQuery.data}
-              sessionPage={analyticsSessionPageQuery.data}
+              report={analyticsSnapshot?.report}
+              sessionPage={analyticsSnapshot?.sessionPage}
               pageNumber={activeAnalyticsPage}
               pageSize={analyticsPageSize}
-              isStaleResult={analyticsReportQuery.isPlaceholderData}
-              availableProviders={settingsForm.enabledProviders}
+              sessionSort={activeAnalyticsSort}
+              onSessionSortChange={updateAnalyticsSessionSort}
+              snapshotKey={analyticsSnapshotKey}
+              isRetainedSnapshot={Boolean(analyticsSnapshot && !currentAnalyticsSnapshot)}
+              availableProviders={appliedAnalyticsProviders ?? []}
               projects={groupedProjects}
               models={analyticsModelOptions}
-              isLoading={analyticsReportQuery.isLoading || analyticsSessionPageQuery.isLoading}
-              isRefreshing={analyticsReportQuery.isFetching || analyticsSessionPageQuery.isFetching || syncModelPricingMutation.isPending}
-              errorMessage={analyticsReportQuery.error
-                ? resolveErrorMessage(analyticsReportQuery.error, t("analytics.error.loadFailed"))
-                : analyticsSessionPageQuery.error
-                  ? resolveErrorMessage(analyticsSessionPageQuery.error, t("analytics.error.loadFailed"))
-                  : null}
+              isLoading={isAnalyticsLoading}
+              isRefreshing={isAnalyticsRefreshing}
+              errorMessage={analyticsErrorMessage}
               onQueryChange={updateActiveAnalyticsQuery}
-              onRetry={() => void analyticsReportQuery.refetch()}
+              onRetry={retryAnalytics}
               onPageChange={(page) => setAnalyticsPageByScope((previous) => ({
                 ...previous,
                 [analyticsScopeKey]: page,
@@ -2625,13 +2688,11 @@ function App() {
                 setAnalyticsPageSize(pageSize);
                 setAnalyticsPageByScope((previous) => ({ ...previous, [analyticsScopeKey]: 1 }));
               }}
-              onRefresh={async () => {
-                await sessionsQuery.refetch();
-                await syncModelPricingMutation.mutateAsync();
-                await analyticsReportQuery.refetch();
-              }}
+              onRefresh={refreshAnalytics}
               onUseUtcFallback={handleUseUtcFallback}
               onOpenSession={handleOpenAnalyticsSession}
+              getSessionTitle={getAnalyticsSessionTitle}
+              onLoadSessionStats={loadAnalyticsSessionStats}
               quotaSnapshots={quotaSnapshotQuery.data ?? []}
               quotaEnabled={settingsForm.enableQuotaMonitoring ?? true}
               quotaError={quotaSnapshotQuery.error
@@ -2695,6 +2756,9 @@ function App() {
           {activeProject ? (
             <ProjectView
               project={activeProject}
+              analyticsSource={!showArchivedSessions && analyticsSourceProject?.key === activeProject.key
+                ? analyticsSourceProject.sessions[0]
+                : undefined}
               showArchived={settingsForm.showArchived}
               showEmptySessions={showEmptySessions}
               onShowEmptySessionsChange={setShowEmptySessions}
@@ -2814,28 +2878,23 @@ function App() {
               onSubTabStateChange={(state) => handleSubTabStateChange(activeProject.key, state)}
               analyticsWorkspace={{
                 query: activeAnalyticsQuery,
-                report: analyticsReportQuery.data,
-                sessionPage: analyticsSessionPageQuery.data,
+                report: analyticsSnapshot?.report,
+                sessionPage: analyticsSnapshot?.sessionPage,
                 pageNumber: activeAnalyticsPage,
                 pageSize: analyticsPageSize,
-                isStaleResult: analyticsReportQuery.isPlaceholderData,
-                availableProviders: settingsForm.enabledProviders,
+                sessionSort: activeAnalyticsSort,
+                onSessionSortChange: updateAnalyticsSessionSort,
+                snapshotKey: analyticsSnapshotKey,
+                isRetainedSnapshot: Boolean(analyticsSnapshot && !currentAnalyticsSnapshot),
+                availableProviders: appliedAnalyticsProviders ?? [],
                 projects: groupedProjects,
                 models: analyticsModelOptions,
-                isLoading: analyticsReportQuery.isLoading || analyticsSessionPageQuery.isLoading,
-                isRefreshing: analyticsReportQuery.isFetching || analyticsSessionPageQuery.isFetching || syncModelPricingMutation.isPending,
-                errorMessage: analyticsReportQuery.error
-                  ? resolveErrorMessage(analyticsReportQuery.error, t("analytics.error.loadFailed"))
-                  : analyticsSessionPageQuery.error
-                    ? resolveErrorMessage(analyticsSessionPageQuery.error, t("analytics.error.loadFailed"))
-                    : null,
+                isLoading: isAnalyticsLoading,
+                isRefreshing: isAnalyticsRefreshing,
+                errorMessage: analyticsErrorMessage,
                 onQueryChange: updateActiveAnalyticsQuery,
-                onRetry: () => void analyticsReportQuery.refetch(),
-                onRefresh: async () => {
-                  await sessionsQuery.refetch();
-                  await syncModelPricingMutation.mutateAsync();
-                  await analyticsReportQuery.refetch();
-                },
+                onRetry: retryAnalytics,
+                onRefresh: refreshAnalytics,
                 onUseUtcFallback: handleUseUtcFallback,
                 onPageChange: (page) => setAnalyticsPageByScope((previous) => ({
                   ...previous,
@@ -2846,6 +2905,8 @@ function App() {
                   setAnalyticsPageByScope((previous) => ({ ...previous, [analyticsScopeKey]: 1 }));
                 },
                 onOpenSession: handleOpenAnalyticsSession,
+                getSessionTitle: getAnalyticsSessionTitle,
+                onLoadSessionStats: loadAnalyticsSessionStats,
                 quotaSnapshots: quotaSnapshotQuery.data ?? [],
                 quotaEnabled: settingsForm.enableQuotaMonitoring ?? true,
                 quotaError: quotaSnapshotQuery.error

@@ -36,6 +36,123 @@ fn create_session_dir(base_dir: &Path, session_id: &str, with_events: bool) -> P
     session_dir
 }
 
+#[test]
+fn project_stats_cache_distinguishes_zero_duration_from_missing_source() {
+    let connection = Connection::open_in_memory().expect("open test db");
+    init_db(&connection).expect("initialize db");
+    let root = create_temp_dir("duration-cache");
+    let present = create_session_dir(&root, "present", true);
+    fs::write(
+        present.join("events.jsonl"),
+        "{\"type\":\"user.message\",\"data\":{},\"timestamp\":\"2026-03-31T10:00:00Z\"}\n",
+    )
+    .expect("write one event");
+    let missing = create_session_dir(&root, "missing", false);
+    let read =
+        |path: &Path| super::get_session_stats_internal(&connection, &path.to_string_lossy());
+    let present_stats = read(&present)
+        .expect("read stats")
+        .expect("existing source");
+    assert_eq!(present_stats.tool_call_count, 0);
+    assert!(read(&missing).expect("read missing source").is_none());
+    let cached = |path: &Path| {
+        use rusqlite::OptionalExtension;
+        connection
+            .query_row(
+                "SELECT duration_minutes FROM session_durations WHERE session_dir = ?1",
+                [path.to_string_lossy().as_ref()],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()
+            .expect("read indexed duration")
+    };
+    assert_eq!(cached(&present), Some(0));
+    assert_eq!(cached(&missing), None);
+    let revision = super::read_analytics_duration_revision(&connection).expect("duration revision");
+    read(&present).expect("poll unchanged source");
+    assert_eq!(
+        super::read_analytics_duration_revision(&connection).unwrap(),
+        revision
+    );
+    fs::remove_file(present.join("events.jsonl")).expect("remove previously indexed source");
+    assert!(read(&present).expect("source is now missing").is_none());
+    assert_eq!(cached(&present), None);
+    assert_eq!(
+        super::read_analytics_duration_revision(&connection).unwrap(),
+        revision + 1
+    );
+    fs::create_dir(present.join("events.jsonl")).expect("simulate an unreadable stats source");
+    assert!(read(&present).is_err());
+    fs::remove_dir_all(root).expect("clean up test directory");
+}
+
+#[test]
+fn bulk_stats_rebuild_a_hidden_archive_without_importing_another_roots_stats() {
+    let connection = Connection::open_in_memory().expect("open test db");
+    init_db(&connection).expect("initialize db");
+    let root = create_temp_dir("stats-source-collision");
+    let active = create_session_dir(&root.join("a").join("session-state"), "shared", true);
+    let archive = create_session_dir(
+        &root.join("b").join("session-state-archive"),
+        "shared",
+        true,
+    );
+    let active_events = active.join("events.jsonl");
+    let archived_events = archive.join("events.jsonl");
+    let write = |path: &Path, minute, tool| {
+        fs::write(path, format!(
+            "{{\"type\":\"session.start\",\"data\":{{\"startTime\":\"2026-03-31T10:00:00Z\"}},\"timestamp\":\"2026-03-31T10:00:00Z\"}}\n\
+             {{\"type\":\"tool.execution_start\",\"data\":{{\"toolName\":\"{tool}\"}},\"timestamp\":\"2026-03-31T10:{minute}:00Z\"}}\n"
+        )).expect("write source");
+    };
+    write(&active_events, "02", "old-tool");
+    write(&archived_events, "09", "archive-tool");
+    let modified = fs::metadata(&active_events).unwrap().modified().unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&archived_events)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(modified))
+        .unwrap();
+    let active_stats = super::get_session_stats_internal(&connection, &active.to_string_lossy())
+        .unwrap()
+        .unwrap();
+    assert_eq!(active_stats.duration_minutes, 2);
+    assert_eq!(
+        session_events_mtime(&active_events).unwrap(),
+        session_events_mtime(&archived_events).unwrap()
+    );
+    upsert_session_stats_cache(
+        &connection,
+        "shared",
+        session_events_mtime(&archived_events).unwrap(),
+        &active_stats,
+    )
+    .unwrap();
+    let archive_dir = archive.to_string_lossy().to_string();
+    insert_session_cache_row(&connection, "shared", &archive, "2026-03-31T10:09:00Z");
+    connection
+        .execute("UPDATE sessions_cache SET is_archived = 1", [])
+        .unwrap();
+
+    let recovered =
+        crate::commands::get_all_session_stats_internal(&connection, &[archive_dir.clone()]);
+    assert_eq!(recovered[&archive_dir].duration_minutes, 9);
+    assert_eq!(
+        recovered[&archive_dir].tool_breakdown,
+        BTreeMap::from([("archive-tool".to_string(), 1)])
+    );
+    let stored: i64 = connection
+        .query_row(
+            "SELECT duration_minutes FROM session_durations WHERE session_dir = ?1",
+            [&archive_dir],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, 9);
+    fs::remove_dir_all(root).expect("clean up test directory");
+}
+
 fn insert_session_cache_row(
     connection: &Connection,
     session_id: &str,
@@ -92,13 +209,10 @@ fn backfill_skips_cached_and_live_sessions() {
 
     let cached_mtime =
         session_events_mtime(&cached_dir.join("events.jsonl")).expect("cached mtime should read");
-    upsert_session_stats_cache(
-        &connection,
-        "cached-session",
-        cached_mtime,
-        &SessionStats::default(),
-    )
-    .expect("cached stats should insert");
+    assert!(cached_mtime > 0);
+    super::get_session_stats_internal(&connection, &cached_dir.to_string_lossy())
+        .expect("cached stats should insert")
+        .expect("existing stats");
 
     let processed =
         backfill_missing_stats_internal(&connection, &temp_root).expect("backfill should succeed");
@@ -107,22 +221,22 @@ fn backfill_skips_cached_and_live_sessions() {
 
     let cached_count: i64 = connection
         .query_row(
-            "SELECT COUNT(*) FROM session_stats WHERE session_id = 'cached-session'",
-            [],
+            "SELECT COUNT(*) FROM session_stats WHERE session_id = ?1",
+            [cached_dir.to_string_lossy().as_ref()],
             |row| row.get(0),
         )
         .expect("cached stats count should query");
     let completed_count: i64 = connection
         .query_row(
-            "SELECT COUNT(*) FROM session_stats WHERE session_id = 'completed-session'",
-            [],
+            "SELECT COUNT(*) FROM session_stats WHERE session_id = ?1",
+            [completed_dir.to_string_lossy().as_ref()],
             |row| row.get(0),
         )
         .expect("completed stats count should query");
     let live_count: i64 = connection
         .query_row(
-            "SELECT COUNT(*) FROM session_stats WHERE session_id = 'live-session'",
-            [],
+            "SELECT COUNT(*) FROM session_stats WHERE session_id = ?1",
+            [live_dir.to_string_lossy().as_ref()],
             |row| row.get(0),
         )
         .expect("live stats count should query");
@@ -635,8 +749,11 @@ fn analytics_contract_serializes_camel_case_nulls_revisions_and_units() {
         model: None,
         first_event_at: None,
         last_event_at: None,
+        duration_minutes: None,
         values: values.clone(),
+        range_has_copilot: false,
         session_summary_only: None,
+        summary_has_copilot: false,
         status: crate::types::AnalyticsCoverageStatus::Partial,
     };
     let page = AnalyticsSessionPage {

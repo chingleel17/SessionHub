@@ -144,6 +144,38 @@ pub(crate) fn upsert_session_stats_cache(
     Ok(())
 }
 
+pub(crate) fn read_analytics_duration_revision(connection: &Connection) -> Result<u64, String> {
+    connection
+        .query_row(
+            "SELECT revision FROM analytics_duration_revision WHERE singleton = 1",
+            [],
+            |row| row.get(0),
+        )
+        .map(i64_to_u64)
+        .map_err(|error| format!("failed to read duration revision: {error}"))
+}
+
+fn cache_session_duration(
+    connection: &Connection,
+    session_dir: &str,
+    stats: Option<&SessionStats>,
+) -> Result<(), String> {
+    let result = match stats {
+        Some(stats) => connection.execute(
+            "INSERT INTO session_durations (session_dir, duration_minutes) VALUES (?1, ?2)
+             ON CONFLICT(session_dir) DO UPDATE SET duration_minutes = excluded.duration_minutes
+             WHERE session_durations.duration_minutes <> excluded.duration_minutes",
+            params![session_dir, u64_to_i64(stats.duration_minutes)],
+        ),
+        None => connection.execute(
+            "DELETE FROM session_durations WHERE session_dir = ?1",
+            [session_dir],
+        ),
+    };
+    result.map_err(|error| format!("failed to cache session duration: {error}"))?;
+    Ok(())
+}
+
 // ── 輔助函式 ─────────────────────────────────────────────────────────────────
 
 pub(crate) fn session_events_mtime(events_path: &Path) -> Result<i64, String> {
@@ -162,12 +194,12 @@ pub(crate) fn session_events_mtime(events_path: &Path) -> Result<i64, String> {
             )
         })?;
 
-    let seconds = modified
+    let nanos = modified
         .duration_since(UNIX_EPOCH)
         .map_err(|error| format!("failed to convert modified time to unix epoch: {error}"))?
-        .as_secs();
+        .as_nanos();
 
-    i64::try_from(seconds).map_err(|error| format!("failed to convert modified time: {error}"))
+    i64::try_from(nanos).map_err(|error| format!("failed to convert modified time: {error}"))
 }
 
 pub(crate) fn session_id_from_dir(session_dir: &Path) -> String {
@@ -241,10 +273,6 @@ pub(crate) fn parse_session_stats_internal(session_dir: &Path) -> Result<Session
         ..SessionStats::default()
     };
 
-    if !events_path.exists() {
-        return Ok(stats);
-    }
-
     let file = fs::File::open(&events_path)
         .map_err(|error| format!("failed to open {}: {error}", events_path.display()))?;
     let reader = BufReader::new(file);
@@ -253,10 +281,8 @@ pub(crate) fn parse_session_stats_internal(session_dir: &Path) -> Result<Session
     let mut models_used = BTreeSet::new();
 
     for line in reader.lines() {
-        let line = match line {
-            Ok(value) => value,
-            Err(_) => continue,
-        };
+        let line =
+            line.map_err(|error| format!("failed to read {}: {error}", events_path.display()))?;
 
         let event = match serde_json::from_str::<SessionEvent>(&line) {
             Ok(value) => value,
@@ -655,30 +681,35 @@ pub(crate) use usage_indexer::*;
 pub(crate) fn get_session_stats_internal(
     connection: &Connection,
     session_dir: &str,
-) -> Result<SessionStats, String> {
+) -> Result<Option<SessionStats>, String> {
+    let stats = read_session_stats_source(connection, session_dir)?;
+    cache_session_duration(connection, session_dir, stats.as_ref())?;
+    Ok(stats)
+}
+
+fn read_session_stats_source(
+    connection: &Connection,
+    session_dir: &str,
+) -> Result<Option<SessionStats>, String> {
     let session_path = PathBuf::from(session_dir);
 
     // Claude sessions: .jsonl files under ~/.claude/projects/
     if session_path.is_file() && is_claude_session_file(&session_path) {
-        let session_id = session_path
-            .file_stem()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_default();
         let current_mtime = session_events_mtime(&session_path)?;
         if let Some((cached_mtime, cached_stats)) =
-            get_session_stats_cache(connection, &session_id)?
+            get_session_stats_cache(connection, session_dir)?
         {
             if cached_mtime == current_mtime {
-                return Ok(cached_stats);
+                return Ok(Some(cached_stats));
             }
         }
         let stats = compute_claude_stats(&session_path)?;
-        upsert_session_stats_cache(connection, &session_id, current_mtime, &stats)?;
-        return Ok(stats);
+        upsert_session_stats_cache(connection, session_dir, current_mtime, &stats)?;
+        return Ok(Some(stats));
     }
 
     if session_path.is_file() {
-        return Ok(SessionStats::default());
+        return Ok(None);
     }
     let session_id = session_id_from_dir(&session_path);
 
@@ -687,33 +718,41 @@ pub(crate) fn get_session_stats_internal(
     }
 
     let events_path = session_path.join("events.jsonl");
-    let is_live = is_live_session(&session_path)?;
-
-    if !events_path.exists() {
-        return Ok(SessionStats {
-            is_live,
-            ..SessionStats::default()
-        });
+    match events_path.metadata() {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => {
+            return Err(format!(
+                "session stats source is not a file: {}",
+                events_path.display()
+            ))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(format!(
+                "failed to inspect {}: {error}",
+                events_path.display()
+            ))
+        }
     }
 
+    let is_live = is_live_session(&session_path)?;
     let current_mtime = session_events_mtime(&events_path)?;
     if !is_live {
         if let Some((cached_mtime, mut cached_stats)) =
-            get_session_stats_cache(connection, &session_id)?
+            get_session_stats_cache(connection, session_dir)?
         {
             if cached_mtime == current_mtime {
                 cached_stats.is_live = false;
-                return Ok(cached_stats);
+                return Ok(Some(cached_stats));
             }
         }
     }
 
     let stats = parse_session_stats_internal(&session_path)?;
     if !stats.is_live {
-        upsert_session_stats_cache(connection, &session_id, current_mtime, &stats)?;
+        upsert_session_stats_cache(connection, session_dir, current_mtime, &stats)?;
     }
-
-    Ok(stats)
+    Ok(Some(stats))
 }
 
 pub(crate) fn backfill_missing_stats_internal(
@@ -723,11 +762,12 @@ pub(crate) fn backfill_missing_stats_internal(
     let mut statement = connection
         .prepare(
             "
-            SELECT sc.session_id, sc.session_dir
+            SELECT sc.session_dir
             FROM sessions_cache sc
-            LEFT JOIN session_stats ss ON ss.session_id = sc.session_id
+            LEFT JOIN session_stats ss ON ss.session_id = sc.session_dir
+            LEFT JOIN session_durations sd ON sd.session_dir = sc.session_dir
             WHERE sc.provider = 'copilot'
-              AND ss.session_id IS NULL
+              AND (ss.session_id IS NULL OR sd.session_dir IS NULL)
               AND sc.has_events = 1
               AND sc.session_dir IS NOT NULL
               AND sc.session_dir != ''
@@ -738,9 +778,7 @@ pub(crate) fn backfill_missing_stats_internal(
         .map_err(|error| format!("failed to prepare missing stats query: {error}"))?;
 
     let session_rows = statement
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })
+        .query_map([], |row| row.get::<_, String>(0))
         .map_err(|error| format!("failed to query missing stats rows: {error}"))?;
 
     let mut session_targets = Vec::new();
@@ -750,14 +788,8 @@ pub(crate) fn backfill_missing_stats_internal(
     }
 
     let mut processed_count = 0usize;
-    for (session_id, session_dir) in session_targets {
+    for session_dir in session_targets {
         let session_path = PathBuf::from(&session_dir);
-        let events_path = session_path.join("events.jsonl");
-
-        if !events_path.exists() {
-            continue;
-        }
-
         match is_live_session(&session_path) {
             Ok(true) => continue,
             Ok(false) => {}
@@ -771,20 +803,9 @@ pub(crate) fn backfill_missing_stats_internal(
             }
         }
 
-        let events_mtime = match session_events_mtime(&events_path) {
-            Ok(value) => value,
-            Err(error) => {
-                eprintln!(
-                    "[stats-backfill] failed to read events mtime for {}: {}",
-                    session_path.display(),
-                    error
-                );
-                continue;
-            }
-        };
-
-        let stats = match parse_session_stats_internal(&session_path) {
-            Ok(value) => value,
+        let stats = match read_session_stats_source(connection, &session_dir) {
+            Ok(Some(stats)) if !stats.is_live => stats,
+            Ok(_) => continue,
             Err(error) => {
                 eprintln!(
                     "[stats-backfill] failed to parse {}: {}",
@@ -795,13 +816,7 @@ pub(crate) fn backfill_missing_stats_internal(
             }
         };
 
-        if stats.is_live {
-            continue;
-        }
-
-        if let Err(error) =
-            upsert_session_stats_cache(connection, &session_id, events_mtime, &stats)
-        {
+        if let Err(error) = cache_session_duration(connection, &session_dir, Some(&stats)) {
             eprintln!(
                 "[stats-backfill] failed to cache {}: {}",
                 session_path.display(),

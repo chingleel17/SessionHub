@@ -1,46 +1,116 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
 
 use chrono::{DateTime, Datelike, Days, NaiveDate, SecondsFormat, Utc};
 use rusqlite::{params, Connection};
 
+use crate::db::{read_analytics_catalog_scope, read_analytics_revision_internal};
 use crate::types::{
     AnalyticsComparison, AnalyticsComparisonStatus, AnalyticsCoverage, AnalyticsCoverageStatus,
     AnalyticsDetailStatus, AnalyticsMetric, AnalyticsMetricCoverage, AnalyticsMetricValue,
     AnalyticsProviderCoverage, AnalyticsQuery, AnalyticsRankingEntry, AnalyticsReport,
     AnalyticsSeriesPoint, AnalyticsSessionDetail, AnalyticsSessionPage, AnalyticsSessionSort,
-    AnalyticsSessionSummaryOnly, AnalyticsValues, UsageSessionSummaryRecord,
+    AnalyticsSessionSummaryOnly, AnalyticsValues, AnalyticsWorkspaceSnapshot,
+    UsageSessionSummaryRecord,
 };
 
 use super::{
-    analytics_bucket_label, local_date_start_utc, query_usage_events, resolve_analytics_date_range,
-    AnalyticsEventRow,
+    analytics_bucket_label, local_date_start_utc, query_usage_events,
+    read_analytics_duration_revision, resolve_analytics_date_range, AnalyticsEventRow,
 };
 
+#[cfg(test)]
 pub(crate) fn get_analytics_report_internal(
     connection: &Connection,
     query: &AnalyticsQuery,
 ) -> Result<AnalyticsReport, String> {
+    get_scoped_analytics_report(connection, query, None)
+}
+
+pub(crate) fn get_scoped_analytics_report(
+    connection: &Connection,
+    query: &AnalyticsQuery,
+    source_scope: Option<&str>,
+) -> Result<AnalyticsReport, String> {
     let transaction = connection
         .unchecked_transaction()
         .map_err(|error| format!("failed to begin analytics report snapshot: {error}"))?;
-    let range = resolve_analytics_date_range(&query.start_date, &query.end_date, &query.time_zone)?;
-    let events = query_usage_events(&transaction, query)?;
-    let provider_coverage = query_provider_coverage(&transaction, query)?;
+    let revision = read_analytics_revision_internal(&transaction)?;
+    verify_source_scope(&transaction, source_scope, &query.providers)?;
+    let input = AnalyticsPeriod::read(&transaction, query)?;
+    let report = build_analytics_report(&transaction, query, revision, &input)?;
+    transaction
+        .commit()
+        .map_err(|error| format!("failed to commit analytics report snapshot: {error}"))?;
+    Ok(report)
+}
+
+fn verify_source_scope(
+    connection: &Connection,
+    source_scope: Option<&str>,
+    providers: &[String],
+) -> Result<(), String> {
+    if let Some(scope) = source_scope {
+        if !read_analytics_catalog_scope(connection)?.is_some_and(|catalog| {
+            catalog.key == scope
+                && providers.iter().all(|provider| {
+                    catalog.enabled_providers.contains(provider)
+                        && !catalog.failed_providers.contains(provider)
+                })
+        }) {
+            return Err("Analytics source scan is not ready".to_string());
+        }
+    }
+    Ok(())
+}
+
+struct AnalyticsPeriod {
+    range: super::AnalyticsDateRange,
+    events: Vec<AnalyticsEventRow>,
+    summaries: Vec<UsageSessionSummaryRecord>,
+}
+
+impl AnalyticsPeriod {
+    fn read(connection: &Connection, query: &AnalyticsQuery) -> Result<Self, String> {
+        let range =
+            resolve_analytics_date_range(&query.start_date, &query.end_date, &query.time_zone)?;
+        let events = query_usage_events(connection, query)?;
+        let summaries = query_session_summaries(connection, query, &range)?;
+        Ok(Self {
+            range,
+            events,
+            summaries,
+        })
+    }
+}
+
+fn build_analytics_report(
+    connection: &Connection,
+    query: &AnalyticsQuery,
+    revision: u64,
+    input: &AnalyticsPeriod,
+) -> Result<AnalyticsReport, String> {
+    let AnalyticsPeriod {
+        range,
+        events,
+        summaries,
+    } = input;
+    let provider_coverage = query_provider_coverage(connection, query)?;
     let is_complete_scope = query.providers.is_empty()
         || (!provider_coverage.is_empty()
             && provider_coverage
                 .iter()
                 .all(|provider| provider.status == AnalyticsCoverageStatus::Complete));
-    let summary = aggregate_values(&events, is_complete_scope);
-    let series = build_series(&events, query, range.time_zone, is_complete_scope)?;
+    let summary = aggregate_values(events, is_complete_scope);
+    let series = build_series(events, query, range.time_zone, is_complete_scope)?;
     let project_ranking = build_ranking(
-        &events,
+        events,
         |event| Some(event.cwd.as_deref().unwrap_or("unknown")),
         query,
         is_complete_scope,
     );
     let model_ranking = build_ranking(
-        &events,
+        events,
         |event| {
             Some(
                 event
@@ -54,15 +124,15 @@ pub(crate) fn get_analytics_report_internal(
         is_complete_scope,
     );
     let platform_ranking = build_ranking(
-        &events,
+        events,
         |event| Some(event.provider.as_str()),
         query,
         is_complete_scope,
     );
-    let supplier_ranking = build_supplier_ranking(&events, query, is_complete_scope);
-    let coverage = build_coverage(&events, provider_coverage, is_complete_scope);
+    let supplier_ranking = build_supplier_ranking(events, query, is_complete_scope);
+    let coverage = build_coverage(events, provider_coverage, is_complete_scope);
     let (_previous_query, previous_events, previous_provider_coverage, previous_complete_scope) =
-        previous_period_data(&transaction, query)?;
+        previous_period_data(connection, query)?;
     let previous_summary = aggregate_values(&previous_events, previous_complete_scope);
     let previous_coverage = build_coverage(
         &previous_events,
@@ -76,11 +146,12 @@ pub(crate) fn get_analytics_report_internal(
         &previous_coverage,
         query,
     );
-    let session_summary_only = query_session_summaries(&transaction, query, &range)?
-        .into_iter()
+    let session_summary_only = summaries
+        .iter()
+        .cloned()
         .map(to_session_summary_only)
         .collect();
-    let report = AnalyticsReport {
+    Ok(AnalyticsReport {
         summary,
         previous_summary: Some(previous_summary),
         comparison,
@@ -91,21 +162,90 @@ pub(crate) fn get_analytics_report_internal(
         supplier_ranking,
         coverage,
         session_summary_only,
-        revision: transaction
-            .query_row(
-                "SELECT revision FROM analytics_revision WHERE singleton = 1",
-                [],
-                |row| row.get::<_, i64>(0),
-            )
-            .map_err(|error| format!("failed to read analytics revision: {error}"))?
-            .max(0) as u64,
+        revision,
         generated_at: Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true),
         time_zone: range.time_zone.name().to_string(),
+    })
+}
+
+#[derive(Default)]
+pub(crate) struct AnalyticsWorkspaceCache(Mutex<Option<CachedAnalyticsWorkspace>>);
+
+struct CachedAnalyticsWorkspace {
+    query: AnalyticsQuery,
+    source_scope: Option<String>,
+    report: AnalyticsReport,
+    details: Vec<AnalyticsSessionDetail>,
+    duration_revision: u64,
+    sort: AnalyticsSessionSort,
+}
+
+pub(crate) fn get_analytics_workspace_internal(
+    connection: &Connection,
+    cache: &AnalyticsWorkspaceCache,
+    query: &AnalyticsQuery,
+    page: u32,
+    page_size: u32,
+    sort: AnalyticsSessionSort,
+    source_scope: Option<&str>,
+) -> Result<AnalyticsWorkspaceSnapshot, String> {
+    validate_page(page, page_size)?;
+    // 先取快取鎖再開讀取交易，避免較舊的交易覆寫較新的快取。
+    let mut cache = cache
+        .0
+        .lock()
+        .map_err(|_| "failed to lock analytics snapshot cache".to_string())?;
+    let transaction = connection
+        .unchecked_transaction()
+        .map_err(|error| format!("failed to begin analytics workspace snapshot: {error}"))?;
+    let revision = read_analytics_revision_internal(&transaction)?;
+    verify_source_scope(&transaction, source_scope, &query.providers)?;
+    let duration_revision = read_analytics_duration_revision(&transaction)?;
+    let snapshot = if let Some(cached) = cache.as_mut().filter(|cached| {
+        cached.report.revision == revision
+            && cached.query == *query
+            && cached.source_scope.as_deref() == source_scope
+    }) {
+        let duration_changed = cached.duration_revision != duration_revision;
+        if duration_changed {
+            load_session_durations(&transaction, query, &mut cached.details)?;
+            cached.duration_revision = duration_revision;
+        }
+        if cached.sort != sort
+            || (duration_changed
+                && matches!(
+                    sort,
+                    AnalyticsSessionSort::DurationAsc | AnalyticsSessionSort::DurationDesc
+                ))
+        {
+            sort_session_details(&mut cached.details, query, sort);
+            cached.sort = sort;
+        }
+        cached
+    } else {
+        let input = AnalyticsPeriod::read(&transaction, query)?;
+        let report = build_analytics_report(&transaction, query, revision, &input)?;
+        let mut details = build_session_details(input);
+        load_session_durations(&transaction, query, &mut details)?;
+        sort_session_details(&mut details, query, sort);
+        cache.insert(CachedAnalyticsWorkspace {
+            query: query.clone(),
+            source_scope: source_scope.map(str::to_string),
+            report,
+            details,
+            duration_revision,
+            sort,
+        })
     };
+    let session_page = paginate_session_details(&snapshot.details, revision, page, page_size);
     transaction
         .commit()
-        .map_err(|error| format!("failed to commit analytics report snapshot: {error}"))?;
-    Ok(report)
+        .map_err(|error| format!("failed to close analytics workspace snapshot: {error}"))?;
+    Ok(AnalyticsWorkspaceSnapshot {
+        report: snapshot.report.clone(),
+        session_page,
+        duration_revision,
+    })
 }
 
 pub(crate) fn get_analytics_session_page_internal(
@@ -116,41 +256,47 @@ pub(crate) fn get_analytics_session_page_internal(
     page_size: u32,
     sort: AnalyticsSessionSort,
 ) -> Result<AnalyticsSessionPage, String> {
-    if page == 0 {
-        return Err("page must be at least 1".to_string());
-    }
-    if !(1..=200).contains(&page_size) {
-        return Err("pageSize must be between 1 and 200".to_string());
-    }
+    validate_page(page, page_size)?;
     let transaction = connection
         .unchecked_transaction()
         .map_err(|error| format!("failed to begin analytics detail snapshot: {error}"))?;
-    let revision = transaction
-        .query_row(
-            "SELECT revision FROM analytics_revision WHERE singleton = 1",
-            [],
-            |row| row.get::<_, i64>(0),
-        )
-        .map_err(|error| format!("failed to read analytics revision: {error}"))?
-        .max(0) as u64;
-    if revision != requested_revision {
-        let page = AnalyticsSessionPage {
+    let revision = read_analytics_revision_internal(&transaction)?;
+    let result = if revision != requested_revision {
+        AnalyticsSessionPage {
             status: AnalyticsDetailStatus::StaleRevision,
             revision,
             page: 1,
             page_size,
             total_count: 0,
             items: Vec::new(),
-        };
-        transaction
-            .commit()
-            .map_err(|error| format!("failed to close stale detail snapshot: {error}"))?;
-        return Ok(page);
-    }
+        }
+    } else {
+        let input = AnalyticsPeriod::read(&transaction, query)?;
+        let mut details = build_session_details(input);
+        load_session_durations(&transaction, query, &mut details)?;
+        sort_session_details(&mut details, query, sort);
+        paginate_session_details(&details, revision, page, page_size)
+    };
+    transaction
+        .commit()
+        .map_err(|error| format!("failed to close analytics detail snapshot: {error}"))?;
+    Ok(result)
+}
 
-    let events = query_usage_events(&transaction, query)?;
-    let range = resolve_analytics_date_range(&query.start_date, &query.end_date, &query.time_zone)?;
-    let summaries = query_session_summaries(&transaction, query, &range)?;
+fn validate_page(page: u32, page_size: u32) -> Result<(), String> {
+    if page == 0 {
+        return Err("page must be at least 1".to_string());
+    }
+    if !(1..=200).contains(&page_size) {
+        return Err("pageSize must be between 1 and 200".to_string());
+    }
+    Ok(())
+}
+
+fn build_session_details(input: AnalyticsPeriod) -> Vec<AnalyticsSessionDetail> {
+    let AnalyticsPeriod {
+        events, summaries, ..
+    } = input;
     let mut summaries_by_session =
         BTreeMap::<(String, String), Vec<UsageSessionSummaryRecord>>::new();
     for summary in summaries {
@@ -166,15 +312,34 @@ pub(crate) fn get_analytics_session_page_internal(
             .or_default()
             .push(event);
     }
-    let mut items = sessions
+    sessions
         .into_iter()
         .map(|((provider, session_id), session_events)| {
-            let mut timestamps = session_events
+            let copilot_events = session_events
                 .iter()
-                .map(|event| event.occurred_at.as_str())
+                .copied()
+                .filter(|event| {
+                    event.model_provider_id.as_deref().map_or_else(
+                        || event.provider == "copilot" && event.source_kind.starts_with("copilot_"),
+                        |supplier| {
+                            let supplier = supplier.trim();
+                            supplier.eq_ignore_ascii_case("github-copilot")
+                                || supplier.eq_ignore_ascii_case("copilot")
+                        },
+                    )
+                })
                 .collect::<Vec<_>>();
-            timestamps.sort_unstable();
-            let values = aggregate_values_ref(&session_events, false);
+            let mut values = aggregate_values_ref(&session_events, false);
+            let summaries = summaries_by_session.remove(&(provider.clone(), session_id.clone()));
+            let summary_has_copilot = summaries
+                .as_ref()
+                .is_some_and(|rows| rows.iter().any(is_copilot_summary));
+            values.copilot_points = metric_micros_value(
+                &copilot_events,
+                |event| event.cost_points_micros,
+                false,
+                false,
+            );
             let has_missing = [
                 &values.total_tokens,
                 &values.input_tokens,
@@ -196,14 +361,19 @@ pub(crate) fn get_analytics_session_page_internal(
                 cwd: session_events.first().and_then(|event| event.cwd.clone()),
                 model: session_events
                     .first()
-                    .and_then(|event| event.model.clone())
-                    .or_else(|| Some("unknown".to_string())),
-                first_event_at: timestamps.first().map(|value| (*value).to_string()),
-                last_event_at: timestamps.last().map(|value| (*value).to_string()),
+                    .and_then(|event| event.model.as_deref())
+                    .map(str::trim)
+                    .filter(|model| !model.is_empty() && !model.eq_ignore_ascii_case("unknown"))
+                    .map(str::to_string),
+                first_event_at: session_events
+                    .first()
+                    .map(|event| event.occurred_at.clone()),
+                last_event_at: session_events.last().map(|event| event.occurred_at.clone()),
+                duration_minutes: None,
                 values,
-                session_summary_only: summaries_by_session
-                    .remove(&(provider.clone(), session_id.clone()))
-                    .map(|rows| aggregate_summary_values(&rows)),
+                range_has_copilot: !copilot_events.is_empty(),
+                session_summary_only: summaries.map(|rows| aggregate_summary_values(&rows)),
+                summary_has_copilot,
                 status: if has_missing {
                     AnalyticsCoverageStatus::Partial
                 } else {
@@ -211,35 +381,142 @@ pub(crate) fn get_analytics_session_page_internal(
                 },
             }
         })
-        .collect::<Vec<_>>();
-    match sort {
-        AnalyticsSessionSort::EventTimeDesc => items.sort_by(|left, right| {
-            right
-                .last_event_at
-                .cmp(&left.last_event_at)
-                .then_with(|| left.provider.cmp(&right.provider))
-                .then_with(|| left.session_id.cmp(&right.session_id))
-        }),
+        .collect()
+}
+
+fn load_session_durations(
+    connection: &Connection,
+    query: &AnalyticsQuery,
+    items: &mut [AnalyticsSessionDetail],
+) -> Result<(), String> {
+    if items.is_empty() {
+        return Ok(());
     }
+    let providers = serde_json::to_string(&query.providers).map_err(|error| error.to_string())?;
+    let mut statement = connection
+        .prepare(
+            "SELECT sc.provider, sc.session_id, sd.duration_minutes
+         FROM sessions_cache sc JOIN session_durations sd ON sc.session_dir = sd.session_dir
+         WHERE sc.provider IN (SELECT value FROM json_each(?1))
+           AND (?2 OR sc.is_archived = 0)",
+        )
+        .map_err(|error| format!("failed to prepare session durations query: {error}"))?;
+    let rows = statement
+        .query_map(params![providers, query.include_archived], |row| {
+            Ok((
+                (row.get::<_, String>(0)?, row.get::<_, String>(1)?),
+                crate::db::i64_to_u64(row.get(2)?),
+            ))
+        })
+        .map_err(|error| format!("failed to query session durations: {error}"))?;
+    let durations = rows
+        .collect::<Result<std::collections::HashMap<_, _>, _>>()
+        .map_err(|error| format!("failed to read session duration: {error}"))?;
+    for item in items {
+        item.duration_minutes = durations
+            .get(&(item.provider.clone(), item.session_id.clone()))
+            .copied();
+    }
+    Ok(())
+}
+
+fn paginate_session_details(
+    items: &[AnalyticsSessionDetail],
+    revision: u64,
+    page: u32,
+    page_size: u32,
+) -> AnalyticsSessionPage {
     let total_count = items.len() as u64;
     let start = (page as usize - 1).saturating_mul(page_size as usize);
     let items = items
-        .into_iter()
+        .iter()
         .skip(start)
         .take(page_size as usize)
+        .cloned()
         .collect();
-    let page = AnalyticsSessionPage {
+    AnalyticsSessionPage {
         status: AnalyticsDetailStatus::Ready,
         revision,
         page,
         page_size,
         total_count,
         items,
-    };
-    transaction
-        .commit()
-        .map_err(|error| format!("failed to close analytics detail snapshot: {error}"))?;
-    Ok(page)
+    }
+}
+
+fn sort_session_details(
+    items: &mut [AnalyticsSessionDetail],
+    query: &AnalyticsQuery,
+    sort: AnalyticsSessionSort,
+) {
+    use std::cmp::{Ordering, Reverse};
+    use AnalyticsSessionSort::*;
+
+    fn sort_known_first<T: Ord>(
+        items: &mut [AnalyticsSessionDetail],
+        descending: bool,
+        key: impl Fn(&AnalyticsSessionDetail) -> Option<T>,
+    ) {
+        if descending {
+            items.sort_by_cached_key(|item| {
+                let value = key(item);
+                (
+                    value.is_none(),
+                    Reverse(value),
+                    item.provider.clone(),
+                    item.session_id.clone(),
+                )
+            });
+        } else {
+            items.sort_by_cached_key(|item| {
+                let value = key(item);
+                (
+                    value.is_none(),
+                    value,
+                    item.provider.clone(),
+                    item.session_id.clone(),
+                )
+            });
+        }
+    }
+
+    match sort {
+        EventTimeAsc | EventTimeDesc => sort_known_first(items, sort == EventTimeDesc, |item| {
+            item.last_event_at
+                .as_deref()
+                .and_then(|time| DateTime::parse_from_rfc3339(time).ok())
+        }),
+        ModelAsc | ModelDesc => sort_known_first(items, sort == ModelDesc, |item| {
+            item.model.as_deref().map(str::to_lowercase)
+        }),
+        DurationAsc | DurationDesc => {
+            sort_known_first(items, sort == DurationDesc, |item| item.duration_minutes);
+        }
+        UsageAsc | UsageDesc => items.sort_by(|left, right| {
+            match (
+                selected_value(&left.values, query),
+                selected_value(&right.values, query),
+            ) {
+                (Some(left), Some(right)) if sort == UsageDesc => right.total_cmp(&left),
+                (Some(left), Some(right)) => left.total_cmp(&right),
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (None, None) => Ordering::Equal,
+            }
+            .then_with(|| left.provider.cmp(&right.provider))
+            .then_with(|| left.session_id.cmp(&right.session_id))
+        }),
+    }
+}
+
+fn is_copilot_summary(summary: &UsageSessionSummaryRecord) -> bool {
+    // Summary rows have no supplier ID. Only the native Copilot extractor's
+    // summary records establish the supplier independently of the range events.
+    summary.provider == "copilot"
+        && matches!(
+            summary.source_kind.as_str(),
+            "copilot_shutdown_summary" | "copilot_ai_credit_checkpoint"
+        )
 }
 
 fn aggregate_summary_values(summaries: &[UsageSessionSummaryRecord]) -> AnalyticsValues {
@@ -293,12 +570,17 @@ fn aggregate_summary_values(summaries: &[UsageSessionSummaryRecord]) -> Analytic
                 .map(|summary| summary.estimated_usd_micros)
                 .collect(),
         ),
-        copilot_points: sum_optional(
-            summaries
-                .iter()
-                .map(|summary| summary.cost_points_micros)
-                .collect(),
-        ),
+        copilot_points: {
+            let mut points = sum_optional(
+                summaries
+                    .iter()
+                    .filter(|summary| is_copilot_summary(summary))
+                    .map(|summary| summary.cost_points_micros)
+                    .collect(),
+            );
+            points.known_value = points.known_value.map(|value| value / 1_000_000.0);
+            points
+        },
     }
 }
 
@@ -1098,8 +1380,9 @@ mod tests {
 
     use crate::db::init_db;
     use crate::types::{
-        AnalyticsBreakdown, AnalyticsComparisonStatus, AnalyticsDetailStatus, AnalyticsMetric,
-        AnalyticsQuery, AnalyticsSessionSort, AnalyticsTokenField, UsageEventRecord,
+        AnalyticsBreakdown, AnalyticsComparisonStatus, AnalyticsCoverageStatus,
+        AnalyticsDetailStatus, AnalyticsMetric, AnalyticsQuery, AnalyticsSessionSort,
+        AnalyticsTokenField, UsageEventRecord,
     };
 
     use super::{
@@ -1278,6 +1561,28 @@ mod tests {
         );
         assert!(report.generated_at <= Utc::now().to_rfc3339());
 
+        let page = get_analytics_session_page_internal(
+            &connection,
+            &query,
+            report.revision,
+            1,
+            10,
+            AnalyticsSessionSort::EventTimeDesc,
+        )
+        .expect("build detail page");
+        let detail = &page.items[0];
+        assert!(!detail.range_has_copilot);
+        assert!(detail.summary_has_copilot);
+        assert_eq!(
+            detail
+                .session_summary_only
+                .as_ref()
+                .unwrap()
+                .copilot_points
+                .known_value,
+            Some(0.25)
+        );
+
         connection
             .execute(
                 "DELETE FROM usage_events WHERE source_event_id = 'previous-output'",
@@ -1306,6 +1611,182 @@ mod tests {
             all_zero.comparison.status,
             AnalyticsComparisonStatus::NoChange
         );
+    }
+
+    #[test]
+    fn detail_points_and_coverage_only_count_attributed_copilot_events() {
+        let connection = rusqlite::Connection::open_in_memory().expect("open test db");
+        init_db(&connection).expect("initialize test db");
+        connection
+            .execute_batch(
+                "INSERT INTO sessions_cache (session_id, provider, is_archived) VALUES
+                    ('mixed', 'opencode', 0), ('mixed-missing', 'opencode', 0),
+                    ('unknown-points', 'opencode', 0),
+                    ('native', 'copilot', 0), ('unknown-supplier', 'opencode', 0),
+                    ('claude', 'claude', 0);",
+            )
+            .expect("insert sessions");
+        let event =
+            |provider: &str, session: &str, supplier: Option<&str>, points, source: &str| {
+                UsageEventRecord {
+                    provider: provider.into(),
+                    model_provider_id: supplier.map(str::to_string),
+                    service_tier: None,
+                    session_id: session.into(),
+                    source_event_id: supplier.unwrap_or("unknown").into(),
+                    occurred_at: "2026-04-10T01:00:00.000000000Z".into(),
+                    cwd: None,
+                    model: Some("fixture-model".into()),
+                    input_tokens: Some(10),
+                    output_tokens: Some(5),
+                    cache_read_tokens: None,
+                    cache_write_tokens: None,
+                    reasoning_tokens: None,
+                    estimated_usd_micros: Some(0),
+                    estimated_usd_price_version: None,
+                    cost_points_micros: points,
+                    source_kind: source.into(),
+                    parser_version: 1,
+                }
+            };
+        crate::db::upsert_usage_events(
+            &connection,
+            &[
+                event(
+                    "opencode",
+                    "mixed",
+                    Some(" GitHub-Copilot "),
+                    Some(0),
+                    "fixture",
+                ),
+                event(
+                    "opencode",
+                    "mixed",
+                    Some("anthropic"),
+                    Some(9_000_000),
+                    "fixture",
+                ),
+                event("opencode", "mixed", None, Some(2_000_000), "fixture"),
+                event(
+                    "opencode",
+                    "mixed-missing",
+                    Some("github-copilot"),
+                    None,
+                    "fixture",
+                ),
+                event(
+                    "opencode",
+                    "mixed-missing",
+                    Some("anthropic"),
+                    Some(1_000_000),
+                    "fixture",
+                ),
+                event("opencode", "mixed", Some("openai"), None, "fixture"),
+                event(
+                    "opencode",
+                    "unknown-points",
+                    Some("copilot"),
+                    None,
+                    "fixture",
+                ),
+                event(
+                    "opencode",
+                    "unknown-supplier",
+                    None,
+                    Some(3_000_000),
+                    "fixture",
+                ),
+                event(
+                    "copilot",
+                    "native",
+                    None,
+                    Some(125_000),
+                    "copilot_assistant_output",
+                ),
+                event("claude", "claude", Some("anthropic"), None, "fixture"),
+            ],
+        )
+        .expect("insert detail events");
+        let query = AnalyticsQuery {
+            start_date: "2026-04-10".into(),
+            end_date: "2026-04-10".into(),
+            time_zone: "UTC".into(),
+            group_by: crate::types::AnalyticsGroupBy::Day,
+            providers: vec!["opencode".into(), "copilot".into(), "claude".into()],
+            cwd: None,
+            model: None,
+            cwds: Vec::new(),
+            models: Vec::new(),
+            include_archived: false,
+            metric: AnalyticsMetric::Tokens,
+            token_field: AnalyticsTokenField::Total,
+            breakdown: AnalyticsBreakdown::Total,
+        };
+        let report = get_analytics_report_internal(&connection, &query).expect("build report");
+        let page = get_analytics_session_page_internal(
+            &connection,
+            &query,
+            report.revision,
+            1,
+            10,
+            AnalyticsSessionSort::EventTimeDesc,
+        )
+        .expect("build detail page");
+        for (session, applicable, points, missing, status) in [
+            (
+                "mixed",
+                true,
+                Some(0.0),
+                0,
+                AnalyticsCoverageStatus::Complete,
+            ),
+            (
+                "mixed-missing",
+                true,
+                None,
+                1,
+                AnalyticsCoverageStatus::Partial,
+            ),
+            (
+                "unknown-points",
+                true,
+                None,
+                1,
+                AnalyticsCoverageStatus::Partial,
+            ),
+            (
+                "native",
+                true,
+                Some(0.125),
+                0,
+                AnalyticsCoverageStatus::Complete,
+            ),
+            (
+                "unknown-supplier",
+                false,
+                None,
+                0,
+                AnalyticsCoverageStatus::Complete,
+            ),
+            ("claude", false, None, 0, AnalyticsCoverageStatus::Complete),
+        ] {
+            let detail = page
+                .items
+                .iter()
+                .find(|row| row.session_id == session)
+                .unwrap();
+            assert_eq!(detail.range_has_copilot, applicable, "{session}");
+            assert_eq!(
+                detail.values.copilot_points.known_value, points,
+                "{session}"
+            );
+            assert!(!detail.summary_has_copilot, "{session}");
+            assert_eq!(
+                detail.values.copilot_points.missing_field_event_count, missing,
+                "{session}"
+            );
+            assert_eq!(detail.status, status, "{session}");
+        }
     }
 
     #[test]
@@ -1484,10 +1965,12 @@ mod tests {
         init_db(&connection).expect("initialize test db");
         connection
             .execute_batch(
-                "INSERT INTO sessions_cache (session_id, provider, cwd, is_archived) VALUES
-                    ('same-id', 'claude', 'D:/repo', 0),
-                    ('same-id', 'codex', 'D:/repo', 0),
-                    ('older-session', 'claude', 'D:/repo', 0);",
+                "INSERT INTO sessions_cache (session_id, provider, cwd, is_archived, session_dir) VALUES
+                    ('same-id', 'claude', 'D:/repo', 0, 'D:/claude/same-id.jsonl'),
+                    ('same-id', 'codex', 'D:/repo', 0, 'D:/codex/same-id.jsonl'),
+                    ('older-session', 'claude', 'D:/repo', 0, 'D:/claude/older.jsonl');
+                 INSERT INTO session_durations (session_dir, duration_minutes) VALUES
+                    ('D:/claude/same-id.jsonl', 0), ('D:/claude/older.jsonl', 42);",
             )
             .expect("insert sessions");
         let make_event = |provider: &str, session_id: &str, event_id: &str, occurred_at: &str| {
@@ -1512,30 +1995,33 @@ mod tests {
                 parser_version: 1,
             }
         };
-        crate::db::upsert_usage_events(
-            &connection,
-            &[
-                make_event(
-                    "claude",
-                    "same-id",
-                    "claude-event",
-                    "2026-04-10T01:00:00.000000000Z",
-                ),
-                make_event(
-                    "codex",
-                    "same-id",
-                    "codex-event",
-                    "2026-04-10T01:00:00.000000000Z",
-                ),
-                make_event(
-                    "claude",
-                    "older-session",
-                    "older-event",
-                    "2026-04-10T00:00:00.000000000Z",
-                ),
-            ],
-        )
-        .expect("insert detail events");
+        let mut latest = make_event(
+            "claude",
+            "same-id",
+            "claude-event",
+            "2026-04-10T01:00:00.000000000Z",
+        );
+        latest.estimated_usd_micros = Some(0);
+        latest.model = Some("alpha".into());
+        let mut other_platform = make_event(
+            "codex",
+            "same-id",
+            "codex-event",
+            "2026-04-10T01:00:00.000000000Z",
+        );
+        other_platform.model = Some("unknown".into());
+        let mut older = make_event(
+            "claude",
+            "older-session",
+            "older-event",
+            "2026-04-10T00:00:00.000000000Z",
+        );
+        older.estimated_usd_micros = Some(1_500_000);
+        older.input_tokens = Some(2);
+        older.output_tokens = Some(100);
+        older.model = Some("Beta".into());
+        crate::db::upsert_usage_events(&connection, &[latest, other_platform, older])
+            .expect("insert detail events");
         let query = AnalyticsQuery {
             start_date: "2026-04-10".to_string(),
             end_date: "2026-04-10".to_string(),
@@ -1582,9 +2068,108 @@ mod tests {
         .expect("query third page");
         assert_eq!(page_one.total_count, 3);
         assert_eq!(page_one.items[0].provider, "claude");
+        assert_eq!(page_one.items[0].duration_minutes, Some(0));
         assert_eq!(page_two.items[0].provider, "codex");
+        assert_eq!(page_two.items[0].duration_minutes, None);
         assert_eq!(page_three.items[0].session_id, "older-session");
         assert_eq!(page_one.status, AnalyticsDetailStatus::Ready);
+
+        let usage_query = AnalyticsQuery {
+            metric: AnalyticsMetric::EstimatedUsd,
+            ..query.clone()
+        };
+        let input_query = AnalyticsQuery {
+            token_field: AnalyticsTokenField::Input,
+            ..query.clone()
+        };
+        let output_query = AnalyticsQuery {
+            token_field: AnalyticsTokenField::Output,
+            ..query.clone()
+        };
+        let claude = ("claude", "same-id");
+        let codex = ("codex", "same-id");
+        let older = ("claude", "older-session");
+        for (sorted_query, sort, order) in [
+            (
+                &query,
+                AnalyticsSessionSort::DurationAsc,
+                [claude, older, codex],
+            ),
+            (
+                &query,
+                AnalyticsSessionSort::DurationDesc,
+                [older, claude, codex],
+            ),
+            (
+                &query,
+                AnalyticsSessionSort::EventTimeAsc,
+                [older, claude, codex],
+            ),
+            (
+                &query,
+                AnalyticsSessionSort::EventTimeDesc,
+                [claude, codex, older],
+            ),
+            (
+                &query,
+                AnalyticsSessionSort::ModelAsc,
+                [claude, older, codex],
+            ),
+            (
+                &query,
+                AnalyticsSessionSort::ModelDesc,
+                [older, claude, codex],
+            ),
+            (
+                &usage_query,
+                AnalyticsSessionSort::UsageAsc,
+                [claude, older, codex],
+            ),
+            (
+                &usage_query,
+                AnalyticsSessionSort::UsageDesc,
+                [older, claude, codex],
+            ),
+            (
+                &input_query,
+                AnalyticsSessionSort::UsageDesc,
+                [claude, codex, older],
+            ),
+            (
+                &output_query,
+                AnalyticsSessionSort::UsageDesc,
+                [older, claude, codex],
+            ),
+        ] {
+            for (index, expected) in order.into_iter().enumerate() {
+                let page = get_analytics_session_page_internal(
+                    &connection,
+                    sorted_query,
+                    report.revision,
+                    index as u32 + 1,
+                    1,
+                    sort,
+                )
+                .expect("read globally sorted page");
+                assert_eq!(page.total_count, 3);
+                let item = &page.items[0];
+                assert_eq!(
+                    (item.provider.as_str(), item.session_id.as_str()),
+                    expected,
+                    "{sort:?}"
+                );
+            }
+        }
+        for sort in [
+            AnalyticsSessionSort::EventTimeAsc,
+            AnalyticsSessionSort::EventTimeDesc,
+        ] {
+            let mut unknown_time = page_one.items[0].clone();
+            unknown_time.last_event_at = Some("unparseable".into());
+            let mut rows = vec![unknown_time, page_two.items[0].clone()];
+            super::sort_session_details(&mut rows, &query, sort);
+            assert_eq!(rows[0].provider, "codex", "{sort:?}");
+        }
 
         let stale = get_analytics_session_page_internal(
             &connection,
@@ -1607,6 +2192,224 @@ mod tests {
             AnalyticsSessionSort::EventTimeDesc,
         )
         .is_err());
+
+        // Both parts read one workspace snapshot, including when a new revision is genuinely empty.
+        let cache = super::AnalyticsWorkspaceCache::default();
+        let workspace = super::get_analytics_workspace_internal(
+            &connection,
+            &cache,
+            &query,
+            1,
+            1,
+            AnalyticsSessionSort::DurationDesc,
+            None,
+        )
+        .expect("read workspace");
+        assert_eq!(workspace.report.revision, workspace.session_page.revision);
+        assert_eq!(workspace.session_page.items[0].duration_minutes, Some(42));
+        // 暫時移開用量表：只要暖快取路徑再讀一次事件或摘要，查詢就會失敗。
+        connection
+            .execute_batch(
+                "ALTER TABLE usage_events RENAME TO test_usage_events;
+             ALTER TABLE usage_session_summaries RENAME TO test_usage_session_summaries;",
+            )
+            .unwrap();
+        let next = super::get_analytics_workspace_internal(
+            &connection,
+            &cache,
+            &query,
+            2,
+            1,
+            AnalyticsSessionSort::DurationDesc,
+            None,
+        )
+        .expect("page without rereading usage");
+        assert_eq!(next.report, workspace.report);
+        assert_eq!(next.session_page.items[0].duration_minutes, Some(0));
+        connection.execute(
+            "UPDATE session_durations SET duration_minutes = 42 WHERE session_dir = 'D:/claude/same-id.jsonl'",
+            [],
+        ).expect("make equal durations");
+        for sort in [
+            AnalyticsSessionSort::DurationAsc,
+            AnalyticsSessionSort::DurationDesc,
+        ] {
+            let tied = super::get_analytics_workspace_internal(
+                &connection,
+                &cache,
+                &query,
+                1,
+                1,
+                sort,
+                None,
+            )
+            .expect("read tied workspace");
+            assert_eq!(tied.session_page.items[0].session_id, "older-session");
+            assert!(tied.duration_revision > next.duration_revision);
+            assert_eq!(tied.report, workspace.report);
+        }
+        connection
+            .execute_batch(
+                "ALTER TABLE test_usage_events RENAME TO usage_events;
+             ALTER TABLE test_usage_session_summaries RENAME TO usage_session_summaries;",
+            )
+            .unwrap();
+        connection
+            .execute("DELETE FROM usage_events", [])
+            .expect("remove usage events");
+        connection
+            .execute("UPDATE analytics_revision SET revision = revision + 1", [])
+            .expect("advance the revision");
+        let empty = super::get_analytics_workspace_internal(
+            &connection,
+            &cache,
+            &query,
+            1,
+            1,
+            AnalyticsSessionSort::DurationDesc,
+            None,
+        )
+        .expect("read empty workspace");
+        assert!(empty.report.revision > workspace.report.revision);
+        assert_eq!(empty.report.revision, empty.session_page.revision);
+        assert_eq!(empty.session_page.status, AnalyticsDetailStatus::Ready);
+        assert_eq!(empty.session_page.total_count, 0);
+        assert!(empty.session_page.items.is_empty());
+    }
+
+    #[test]
+    fn scoped_workspace_rejects_old_roots_and_refreshes_after_a_codex_only_deletion() {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!(
+            "sessionhub-analytics-scope-{}-{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap(),
+        ));
+        let a = root.join("a");
+        let b = root.join("b");
+        let fixture = |dir: &std::path::Path| {
+            fs::create_dir_all(dir.join("sessions")).unwrap();
+            let rollout = dir.join("sessions").join("shared.jsonl");
+            fs::write(
+                &rollout,
+                "{\"type\":\"session_meta\",\"payload\":{\"id\":\"shared\"}}\n",
+            )
+            .unwrap();
+            rollout
+        };
+        let old_rollout = fixture(&a);
+        let new_rollout = fixture(&b);
+        let connection = rusqlite::Connection::open_in_memory().unwrap();
+        init_db(&connection).unwrap();
+        let scan_cache = crate::types::ScanCache::default();
+        let scan = |dir: &std::path::Path, key| {
+            crate::sessions::scan_sessions(
+                None,
+                None,
+                Some(dir.to_string_lossy().into_owned()),
+                None,
+                None,
+                Some(true),
+                Some(vec!["codex".to_string()]),
+                None,
+                &scan_cache,
+                &connection,
+                Some(key),
+            )
+            .expect("production catalog scan")
+        };
+        let query = AnalyticsQuery {
+            start_date: "2026-04-10".into(),
+            end_date: "2026-04-10".into(),
+            time_zone: "UTC".into(),
+            group_by: crate::types::AnalyticsGroupBy::Day,
+            providers: vec!["codex".into()],
+            cwd: None,
+            model: None,
+            cwds: vec![],
+            models: vec![],
+            include_archived: false,
+            metric: AnalyticsMetric::Tokens,
+            token_field: AnalyticsTokenField::Total,
+            breakdown: AnalyticsBreakdown::Total,
+        };
+        let cache = super::AnalyticsWorkspaceCache::default();
+        let snapshot = |scope| {
+            super::get_analytics_workspace_internal(
+                &connection,
+                &cache,
+                &query,
+                1,
+                10,
+                AnalyticsSessionSort::EventTimeDesc,
+                Some(scope),
+            )
+        };
+        let event = UsageEventRecord {
+            provider: "codex".into(),
+            model_provider_id: None,
+            service_tier: None,
+            session_id: "shared".into(),
+            source_event_id: "fixture".into(),
+            occurred_at: "2026-04-10T01:00:00.000000000Z".into(),
+            model: None,
+            cwd: None,
+            input_tokens: Some(3),
+            output_tokens: Some(4),
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            reasoning_tokens: None,
+            estimated_usd_micros: None,
+            estimated_usd_price_version: None,
+            cost_points_micros: None,
+            source_kind: "fixture".into(),
+            parser_version: 1,
+        };
+        let save_usage = |path: &std::path::Path| {
+            let state = crate::types::UsageIngestionStateRecord {
+                provider: "codex".into(),
+                session_id: "shared".into(),
+                source_identity: path.to_string_lossy().into_owned(),
+                source_fingerprint: None,
+                parser_version: 1,
+                integrity_status: "complete".into(),
+                ingestion_status: "complete".into(),
+                error_message: None,
+            };
+            crate::db::replace_usage_sessions_batch(
+                &connection,
+                &[(state, vec![event.clone()], vec![])],
+                true,
+            )
+            .unwrap();
+        };
+
+        scan(&a, "scope-a");
+        save_usage(&old_rollout);
+        assert_eq!(snapshot("scope-a").unwrap().session_page.total_count, 1);
+        assert!(
+            snapshot("scope-b").is_err(),
+            "new scope must wait for its scan"
+        );
+        let switched = scan(&b, "scope-b");
+        assert_eq!(
+            switched.sessions[0].session_dir,
+            new_rollout.to_string_lossy()
+        );
+        assert!(snapshot("scope-a").is_err());
+        save_usage(&old_rollout); // 舊批次在切換後才完成。
+        assert_eq!(snapshot("scope-b").unwrap().session_page.total_count, 0);
+        save_usage(&new_rollout);
+        let ready = snapshot("scope-b").unwrap();
+        assert_eq!(ready.session_page.total_count, 1);
+
+        fs::remove_file(new_rollout).unwrap();
+        let deleted = scan(&b, "scope-b");
+        assert!(deleted.analytics_revision_changed);
+        assert!(deleted.analytics_revision > ready.report.revision);
+        assert_eq!(snapshot("scope-b").unwrap().session_page.total_count, 0);
+        assert!(!scan(&b, "scope-b").analytics_revision_changed);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

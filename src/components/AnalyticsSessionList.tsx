@@ -2,25 +2,54 @@ import type {
   AnalyticsMetric,
   AnalyticsSessionDetail,
   AnalyticsSessionPage,
+  AnalyticsSessionSort,
   AnalyticsTokenField,
 } from "../types";
 import { useI18n } from "../i18n/I18nProvider";
+import { formatDuration } from "../utils/formatDuration";
 import {
   formatAnalyticsPlatformLabel,
   formatAnalyticsSupplierLabel,
 } from "../utils/analyticsProviderLabels";
 import { Select } from "./ui/Select";
+import { ChevronLeftIcon } from "./Icons";
 
 type Props = {
   page: AnalyticsSessionPage | undefined;
   pageNumber: number;
   pageSize: number;
+  isLoading: boolean;
+  sort: AnalyticsSessionSort;
+  onSortChange: (sort: AnalyticsSessionSort) => void;
   metric: AnalyticsMetric;
   tokenField: AnalyticsTokenField;
   onPageChange: (page: number) => void;
   onPageSizeChange: (pageSize: number) => void;
   onSelect: (detail: AnalyticsSessionDetail, trigger: HTMLButtonElement) => void;
 };
+
+function SortableHeader({ label, sort, directions, onSortChange }: {
+  label: string;
+  sort: AnalyticsSessionSort;
+  directions: readonly [AnalyticsSessionSort, AnalyticsSessionSort];
+  onSortChange: (sort: AnalyticsSessionSort) => void;
+}) {
+  const [initial, alternate] = directions;
+  const active = sort === initial || sort === alternate;
+  const ascending = active && sort.endsWith("_asc");
+  return (
+    <th scope="col" aria-sort={active ? (ascending ? "ascending" : "descending") : undefined}>
+      <button type="button" className="analytics-session-sort-button"
+        onClick={() => onSortChange(sort === initial ? alternate : initial)}>
+        {label}
+        <span className="analytics-session-sort-icons">
+          {(!active || ascending) && <ChevronLeftIcon className="analytics-session-sort-up" size={11} />}
+          {(!active || !ascending) && <ChevronLeftIcon className="analytics-session-sort-down" size={11} />}
+        </span>
+      </button>
+    </th>
+  );
+}
 
 function selectedValue(detail: AnalyticsSessionDetail, metric: AnalyticsMetric, tokenField: AnalyticsTokenField): number | null {
   if (metric === "estimated_usd") return detail.values.estimatedUsd.knownValue;
@@ -51,6 +80,9 @@ export function AnalyticsSessionList({
   page,
   pageNumber,
   pageSize,
+  isLoading,
+  sort,
+  onSortChange,
   metric,
   tokenField,
   onPageChange,
@@ -59,10 +91,8 @@ export function AnalyticsSessionList({
 }: Props) {
   const { t, locale } = useI18n();
   const totalPages = Math.max(1, Math.ceil((page?.totalCount ?? 0) / pageSize));
-
-  if (!page || page.items.length === 0) {
-    return <p className="analytics-session-empty">{t("analytics.sessionDetail.noSessions")}</p>;
-  }
+  const rows = page?.items ?? [];
+  const isOutOfRange = Boolean(page && page.totalCount > 0 && pageNumber > totalPages);
 
   return (
     <section className="analytics-session-list" aria-labelledby="analytics-session-list-title">
@@ -82,21 +112,27 @@ export function AnalyticsSessionList({
             </label>
           </div>
       <div className="analytics-session-table-wrap">
-        <table className="analytics-session-table">
+        <table className="analytics-session-table" aria-busy={isLoading || undefined}>
           <thead>
             <tr>
               <th scope="col">{t("analytics.sessionDetail.session")}</th>
               <th scope="col">{t("analytics.sessionDetail.platform")}</th>
               <th scope="col">{t("analytics.sessionDetail.supplier")}</th>
-              <th scope="col">{t("analytics.sessionDetail.model")}</th>
-              <th scope="col">{t("analytics.sessionDetail.usage")}</th>
-              <th scope="col">{t("analytics.sessionDetail.lastEvent")}</th>
+              <SortableHeader label={t("analytics.sessionDetail.model")} sort={sort}
+                directions={["model_asc", "model_desc"]} onSortChange={onSortChange} />
+              <SortableHeader label={t("analytics.sessionDetail.usage")} sort={sort}
+                directions={["usage_desc", "usage_asc"]} onSortChange={onSortChange} />
+              <SortableHeader label={t("analytics.sessionDetail.lastEvent")} sort={sort}
+                directions={["event_time_desc", "event_time_asc"]} onSortChange={onSortChange} />
+              <SortableHeader label={t("analytics.sessionDetail.duration")} sort={sort}
+                directions={["duration_desc", "duration_asc"]} onSortChange={onSortChange} />
               <th scope="col">{t("analytics.sessionDetail.status")}</th>
             </tr>
           </thead>
           <tbody>
-            {page.items.map((detail) => {
+            {rows.map((detail) => {
               const value = selectedValue(detail, metric, tokenField);
+              const duration = detail.durationMinutes;
               const formattedValue = value === null
                 ? "—"
                 : new Intl.NumberFormat(locale, {
@@ -123,6 +159,7 @@ export function AnalyticsSessionList({
                   <td>{detail.lastEventAt && Number.isFinite(new Date(detail.lastEventAt).getTime())
                     ? new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(new Date(detail.lastEventAt))
                     : "—"}</td>
+                  <td>{duration == null ? t("analytics.value.unknown") : formatDuration(duration)}</td>
                   <td>{t(statusKey(detail.status))}</td>
                 </tr>
               );
@@ -130,17 +167,24 @@ export function AnalyticsSessionList({
           </tbody>
         </table>
       </div>
-      <div className="analytics-session-pagination">
+      {!rows.length && (page || isLoading) && (
+        <p className="analytics-session-empty" role="status">
+          {t(isLoading ? "analytics.actions.loading" : isOutOfRange
+            ? "analytics.sessionDetail.emptyPage" : "analytics.sessionDetail.noSessions")}
+        </p>
+      )}
+      {(rows.length > 0 || (page && pageNumber > 1)) && <div className="analytics-session-pagination">
         <span>{t("analytics.sessionDetail.pageOf", { page: pageNumber, totalPages })}</span>
         <div>
-          <button type="button" className="ghost-button" disabled={pageNumber <= 1} onClick={() => onPageChange(pageNumber - 1)}>
+          <button type="button" className="ghost-button" disabled={pageNumber <= 1}
+            onClick={() => onPageChange(Math.min(totalPages, pageNumber - 1))}>
             {t("analytics.sessionDetail.previousPage")}
           </button>
           <button type="button" className="ghost-button" disabled={pageNumber >= totalPages} onClick={() => onPageChange(pageNumber + 1)}>
             {t("analytics.sessionDetail.nextPage")}
           </button>
         </div>
-      </div>
+      </div>}
     </section>
   );
 }

@@ -121,6 +121,42 @@ pub(crate) fn init_db(connection: &Connection) -> Result<(), String> {
 
     connection
         .execute(
+            "CREATE TABLE IF NOT EXISTS session_durations (
+                session_dir TEXT PRIMARY KEY,
+                duration_minutes INTEGER NOT NULL
+            )",
+            [],
+        )
+        .map_err(|error| format!("failed to initialize session durations: {error}"))?;
+
+    connection
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS analytics_catalog_scope (
+                 singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                 scope_key TEXT NOT NULL,
+                 enabled_providers TEXT NOT NULL,
+                 failed_providers TEXT NOT NULL
+             );",
+        )
+        .map_err(|error| format!("failed to initialize analytics catalog scope: {error}"))?;
+
+    connection.execute_batch(
+        "CREATE TABLE IF NOT EXISTS analytics_duration_revision (
+             singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+             revision INTEGER NOT NULL
+         );
+         INSERT OR IGNORE INTO analytics_duration_revision VALUES (1, 0);
+         CREATE TRIGGER IF NOT EXISTS analytics_duration_insert AFTER INSERT ON session_durations
+         BEGIN UPDATE analytics_duration_revision SET revision = revision + 1; END;
+         CREATE TRIGGER IF NOT EXISTS analytics_duration_update AFTER UPDATE OF duration_minutes ON session_durations
+         WHEN OLD.duration_minutes <> NEW.duration_minutes
+         BEGIN UPDATE analytics_duration_revision SET revision = revision + 1; END;
+         CREATE TRIGGER IF NOT EXISTS analytics_duration_delete AFTER DELETE ON session_durations
+         BEGIN UPDATE analytics_duration_revision SET revision = revision + 1; END;",
+    ).map_err(|error| format!("failed to track analytics duration changes: {error}"))?;
+
+    connection
+        .execute(
             "
             CREATE TABLE IF NOT EXISTS sessions_cache (
                 session_id TEXT NOT NULL,
@@ -1168,6 +1204,7 @@ pub(crate) fn replace_usage_session_data(
     replace_usage_sessions_batch(
         connection,
         &[(state.clone(), events.to_vec(), summaries.to_vec())],
+        false,
     )
 }
 
@@ -1178,6 +1215,7 @@ pub(crate) fn replace_usage_sessions_batch(
         Vec<UsageEventRecord>,
         Vec<UsageSessionSummaryRecord>,
     )],
+    catalog_only: bool,
 ) -> Result<(), String> {
     if sessions.is_empty() {
         return Ok(());
@@ -1188,13 +1226,34 @@ pub(crate) fn replace_usage_sessions_batch(
     let transaction = connection
         .unchecked_transaction()
         .map_err(|error| format!("failed to begin usage batch commit: {error}"))?;
+    let mut changed = false;
     for (state, events, summaries) in sessions {
+        if catalog_only && !usage_source_is_current(&transaction, state)? {
+            continue;
+        }
         replace_usage_session_data_in_transaction(&transaction, state, events, summaries)?;
+        changed = true;
     }
-    bump_analytics_revision(&transaction)?;
+    if changed {
+        bump_analytics_revision(&transaction)?;
+    }
     transaction
         .commit()
         .map_err(|error| format!("failed to commit usage session batch: {error}"))
+}
+
+fn usage_source_is_current(
+    connection: &Connection,
+    state: &UsageIngestionStateRecord,
+) -> Result<bool, String> {
+    connection
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM sessions_cache
+         WHERE provider = ?1 AND session_id = ?2 AND session_dir = ?3)",
+            params![state.provider, state.session_id, state.source_identity],
+            |row| row.get(0),
+        )
+        .map_err(|error| format!("failed to verify usage source: {error}"))
 }
 
 fn validate_usage_session_data(
@@ -1405,10 +1464,14 @@ pub(crate) fn read_analytics_revision_internal(connection: &Connection) -> Resul
 pub(crate) fn update_usage_ingestion_status(
     connection: &Connection,
     state: &UsageIngestionStateRecord,
+    catalog_only: bool,
 ) -> Result<(), String> {
     let transaction = connection
         .unchecked_transaction()
         .map_err(|error| format!("failed to begin usage state update: {error}"))?;
+    if catalog_only && !usage_source_is_current(&transaction, state)? {
+        return Ok(());
+    }
     let changed = transaction
         .execute(
             "INSERT INTO usage_ingestion_state (
@@ -1967,6 +2030,41 @@ pub(crate) fn save_sessions_cache_to_db(
     providers: &[String],
     sessions: &[SessionInfo],
 ) -> Result<(), String> {
+    save_scanned_sessions_cache(connection, providers, sessions, None)
+}
+
+pub(crate) struct AnalyticsCatalogScope {
+    pub(crate) key: String,
+    pub(crate) enabled_providers: Vec<String>,
+    pub(crate) failed_providers: Vec<String>,
+}
+
+pub(crate) fn read_analytics_catalog_scope(
+    connection: &Connection,
+) -> Result<Option<AnalyticsCatalogScope>, String> {
+    connection
+        .query_row("SELECT scope_key, enabled_providers, failed_providers FROM analytics_catalog_scope WHERE singleton = 1", [], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+        })
+        .optional()
+        .map_err(|error| format!("failed to read analytics catalog scope: {error}"))?
+        .map(|(key, enabled, failed)| -> Result<_, serde_json::Error> {
+            Ok(AnalyticsCatalogScope {
+                key,
+                enabled_providers: serde_json::from_str(&enabled)?,
+                failed_providers: serde_json::from_str(&failed)?,
+            })
+        })
+        .transpose()
+        .map_err(|error| format!("invalid analytics source status: {error}"))
+}
+
+pub(crate) fn save_scanned_sessions_cache(
+    connection: &Connection,
+    providers: &[String],
+    sessions: &[SessionInfo],
+    source_scope: Option<(&str, &[String], &[&str])>,
+) -> Result<(), String> {
     let transaction = connection
         .unchecked_transaction()
         .map_err(|error| format!("failed to begin sessions_cache update: {error}"))?;
@@ -2017,6 +2115,63 @@ pub(crate) fn save_sessions_cache_to_db(
     previous_scope.sort();
     next_scope.sort();
 
+    // 用量資料以平台與 ID 為主鍵。來源路徑變更時不能沿用另一份紀錄。
+    if previous_scope != next_scope {
+        let previous_paths: HashMap<_, _> = previous_scope
+            .iter()
+            .map(|(id, provider, _, _, archived, path)| ((provider, id), (archived, path)))
+            .collect();
+        for (id, provider, _, _, archived, path) in &next_scope {
+            if previous_paths
+                .get(&(provider, id))
+                .is_some_and(|&(previous_archived, previous)| {
+                    let copilot_archive_move = provider == COPILOT_PROVIDER
+                        && archived != previous_archived
+                        && Path::new(previous)
+                            .parent()
+                            .and_then(Path::parent)
+                            .is_some_and(|root| {
+                                Path::new(path).parent().and_then(Path::parent) == Some(root)
+                            });
+                    previous != path && !copilot_archive_move
+                })
+            {
+                for table in [
+                    "usage_events",
+                    "usage_session_summaries",
+                    "usage_ingestion_state",
+                ] {
+                    transaction
+                        .execute(
+                            &format!("DELETE FROM {table} WHERE provider = ?1 AND session_id = ?2"),
+                            params![provider, id],
+                        )
+                        .map_err(|error| {
+                            format!("failed to clear usage for a replaced source: {error}")
+                        })?;
+                }
+            }
+        }
+    }
+    let scope_changed = if let Some((scope_key, enabled, failed)) = source_scope {
+        let mut enabled = enabled.to_vec();
+        enabled.sort();
+        let enabled = serde_json::to_string(&enabled)
+            .map_err(|error| format!("invalid analytics source status: {error}"))?;
+        let failed = serde_json::to_string(failed)
+            .map_err(|error| format!("invalid analytics source status: {error}"))?;
+        transaction.execute(
+            "INSERT INTO analytics_catalog_scope (singleton, scope_key, enabled_providers, failed_providers) VALUES (1, ?1, ?2, ?3)
+             ON CONFLICT(singleton) DO UPDATE SET scope_key = excluded.scope_key,
+             enabled_providers = excluded.enabled_providers, failed_providers = excluded.failed_providers
+             WHERE scope_key <> excluded.scope_key OR enabled_providers <> excluded.enabled_providers
+                OR failed_providers <> excluded.failed_providers",
+            params![scope_key, enabled, failed],
+        ).map_err(|error| format!("failed to update analytics catalog scope: {error}"))? != 0
+    } else {
+        false
+    };
+
     for provider in providers {
         transaction
             .execute("DELETE FROM sessions_cache WHERE provider = ?1", [provider])
@@ -2065,7 +2220,7 @@ pub(crate) fn save_sessions_cache_to_db(
         }
     }
 
-    if previous_scope != next_scope {
+    if previous_scope != next_scope || scope_changed {
         bump_analytics_revision(&transaction)?;
     }
     transaction

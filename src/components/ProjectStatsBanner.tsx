@@ -18,7 +18,7 @@ export function ProjectStatsBanner({ sessions, sessionStats, sessionStatsLoading
   const { t } = useI18n();
   const totals = useMemo(() => sessions.reduce(
     (acc, session) => {
-      const stats = sessionStats[session.id];
+      const stats = sessionStats[session.sessionDir];
       if (!stats) return acc;
       acc.tokens += stats.outputTokens + stats.inputTokens;
       acc.interactions += stats.interactionCount;
@@ -32,7 +32,7 @@ export function ProjectStatsBanner({ sessions, sessionStats, sessionStatsLoading
   ), [sessionStats, sessions]);
 
   if (sessions.length === 0) return null;
-  const loadingCount = sessions.filter((session) => sessionStatsLoading[session.id]).length;
+  const loadingCount = sessions.filter((session) => sessionStatsLoading[session.sessionDir]).length;
 
   return (
     <div className="project-stats-banner">
