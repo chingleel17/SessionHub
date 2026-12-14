@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -12,6 +13,7 @@ use crate::resource_discovery::{
 };
 use crate::settings::{
     default_app_data_dir, default_opencode_config_root, resolve_codex_root, resolve_copilot_root,
+    user_profile_env,
 };
 use crate::types::{
     AppSettings, CLAUDE_PROVIDER, CODEX_PROVIDER, COPILOT_PROVIDER, OPENCODE_PROVIDER,
@@ -702,6 +704,137 @@ fn carry_native_enabled_flags(previous: &Value, next: &mut Value, opencode_layou
     }
 }
 
+// ---------- Secret 檔 ----------
+
+const SECRETS_DIR_NAME: &str = ".secrets";
+const FILE_REFERENCE_PREFIX: &str = "{file:";
+
+fn secret_file_path(file_name: &str) -> Result<PathBuf, String> {
+    let valid = !file_name.is_empty()
+        && !file_name.starts_with('.')
+        && !file_name.ends_with('.')
+        && file_name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if !valid {
+        return Err(format!("invalid secret file name: {file_name}"));
+    }
+    Ok(PathBuf::from(user_profile_env()?)
+        .join(SECRETS_DIR_NAME)
+        .join(file_name))
+}
+
+/// 建立 secret 檔並回傳是否為新建。已存在且內容相同時沿用；內容不同時拒絕覆寫，
+/// 因為該檔案可能正被其他設定引用。
+fn create_secret_file(path: &Path, value: &str) -> Result<bool, String> {
+    if let Some(parent) = path.parent() {
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder
+            .create(parent)
+            .map_err(|error| format!("failed to create {}: {error}", parent.display()))?;
+    }
+
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    match options.open(path) {
+        Ok(mut file) => {
+            if let Err(error) = file.write_all(value.as_bytes()) {
+                drop(file);
+                let _ = fs::remove_file(path);
+                return Err(format!("failed to write {}: {error}", path.display()));
+            }
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let existing = fs::read_to_string(path)
+                .map_err(|error| format!("failed to read {}: {error}", path.display()))?;
+            if existing.trim() == value {
+                Ok(false)
+            } else {
+                Err(format!(
+                    "secret file already exists with different content: {}",
+                    path.display()
+                ))
+            }
+        }
+        Err(error) => Err(format!("failed to create {}: {error}", path.display())),
+    }
+}
+
+/// 先建立 secret 檔再寫入設定；任一步失敗時移除本次新建的檔案。
+pub(crate) fn upsert_mcp_server_with_secrets_internal(
+    scope: &McpScope,
+    provider: &str,
+    name: &str,
+    original_name: Option<&str>,
+    config_json: &str,
+    secret_files: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    // Copilot 只能引用環境變數，沒有任何欄位能讀取檔案。
+    if !secret_files.is_empty() && provider == COPILOT_PROVIDER {
+        return Err(format!("{provider} does not support file references"));
+    }
+
+    let mut created = Vec::new();
+    let result = secret_files
+        .iter()
+        .try_for_each(|(file_name, value)| {
+            let value = value.trim();
+            if value.is_empty() {
+                return Err(format!("secret value must not be empty: {file_name}"));
+            }
+            let path = secret_file_path(file_name)?;
+            if create_secret_file(&path, value)? {
+                created.push(path);
+            }
+            Ok(())
+        })
+        .and_then(|()| {
+            upsert_mcp_server_internal(scope, provider, name, original_name, config_json)
+        });
+    if result.is_err() {
+        for path in created {
+            let _ = fs::remove_file(path);
+        }
+    }
+    result
+}
+
+/// 展開 `{file:路徑}`，讓連線測試送出與實際執行時相同的值。
+/// 測試不知道設定檔位置，因此只接受 `~/` 開頭或絕對路徑。
+fn resolve_file_references(value: &str) -> Result<String, String> {
+    let mut resolved = String::new();
+    let mut rest = value;
+    while let Some(start) = rest.find(FILE_REFERENCE_PREFIX) {
+        let after = &rest[start + FILE_REFERENCE_PREFIX.len()..];
+        let Some(end) = after.find('}') else {
+            break;
+        };
+        let reference = &after[..end];
+        let path = match reference.strip_prefix("~/") {
+            Some(relative) => PathBuf::from(user_profile_env()?).join(relative),
+            None => PathBuf::from(reference),
+        };
+        if !path.is_absolute() {
+            return Err(format!(
+                "relative file reference cannot be tested: {reference}"
+            ));
+        }
+        let content = fs::read_to_string(&path)
+            .map_err(|error| format!("failed to read {}: {error}", path.display()))?;
+        resolved.push_str(&rest[..start]);
+        resolved.push_str(content.trim());
+        rest = &after[end + 1..];
+    }
+    resolved.push_str(rest);
+    Ok(resolved)
+}
+
 // ---------- Upsert ----------
 
 pub(crate) fn upsert_mcp_server_internal(
@@ -1051,7 +1184,10 @@ pub(crate) fn test_mcp_http_connection(
         .header("Content-Type", "application/json")
         .header("Accept", "application/json, text/event-stream");
     for (key, value) in headers {
-        request = request.header(key.as_str(), value.as_str());
+        match resolve_file_references(value) {
+            Ok(value) => request = request.header(key.as_str(), value),
+            Err(message) => return McpConnectionTestResult::ConnectionFailed { message },
+        }
     }
 
     match request.send_json(&body) {
@@ -1316,6 +1452,64 @@ mod tests {
 
     fn read_value(path: &Path) -> Value {
         serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn secret_files_are_created_and_resolved_outside_config() {
+        let env = EnvGuard::new("secret-create");
+        let (scope, path) = opencode_project(&env, "{}");
+        let config = r#"{"type":"remote","url":"http://x","headers":{"Authorization":"Bearer {file:~/.secrets/srv-auth}"}}"#;
+        let secrets = BTreeMap::from([("srv-auth".to_string(), "dummy".to_string())]);
+        let save = |secrets: &BTreeMap<String, String>| {
+            upsert_mcp_server_with_secrets_internal(
+                &scope,
+                OPENCODE_PROVIDER,
+                "srv",
+                None,
+                config,
+                secrets,
+            )
+        };
+
+        save(&secrets).unwrap();
+        let secret_path = env.home().join(".secrets").join("srv-auth");
+        assert_eq!(fs::read_to_string(&secret_path).unwrap(), "dummy");
+        assert!(!fs::read_to_string(&path).unwrap().contains("dummy"));
+        assert_eq!(
+            resolve_file_references("Bearer {file:~/.secrets/srv-auth}").unwrap(),
+            "Bearer dummy"
+        );
+        assert!(resolve_file_references("{file:./x}").is_err());
+        assert_eq!(resolve_file_references("plain").unwrap(), "plain");
+
+        // 內容相同可重複儲存；內容不同不得覆寫。
+        save(&secrets).unwrap();
+        let changed = BTreeMap::from([("srv-auth".to_string(), "other".to_string())]);
+        assert!(save(&changed).is_err());
+        assert_eq!(fs::read_to_string(&secret_path).unwrap(), "dummy");
+    }
+
+    #[test]
+    fn secret_files_roll_back_and_reject_invalid_requests() {
+        let env = EnvGuard::new("secret-rollback");
+        let (scope, _) = opencode_project(&env, "{ not json");
+        let save = |provider: &str, file_name: &str| {
+            upsert_mcp_server_with_secrets_internal(
+                &scope,
+                provider,
+                "srv",
+                None,
+                r#"{"type":"remote","url":"http://x"}"#,
+                &BTreeMap::from([(file_name.to_string(), "dummy".to_string())]),
+            )
+        };
+
+        assert!(save(OPENCODE_PROVIDER, "srv-auth").is_err());
+        assert!(!env.home().join(".secrets").join("srv-auth").exists());
+        assert!(save(COPILOT_PROVIDER, "srv-auth").is_err());
+        for name in ["", "../x", "a/b", "a\\b", ".hidden", "C:x"] {
+            assert!(secret_file_path(name).is_err(), "{name}");
+        }
     }
 
     #[test]

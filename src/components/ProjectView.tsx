@@ -153,6 +153,7 @@ type Props = {
     name: string,
     originalName: string | null | undefined,
     configJson: string,
+    secretFiles: Record<string, string>,
   ) => Promise<unknown>;
   onDeleteMcpServer: (provider: string, name: string) => Promise<unknown>;
   onSetMcpServerEnabled: (provider: string, name: string, enabled: boolean) => Promise<unknown>;

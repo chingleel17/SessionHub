@@ -3,8 +3,9 @@ use std::collections::BTreeMap;
 use crate::mcp_config::{
     delete_mcp_server_internal, ensure_mcp_config_file_internal, is_codex_project_trusted,
     list_mcp_configs_with_providers, resolve_mcp_reveal_path_internal,
-    set_mcp_server_enabled_internal, test_mcp_http_connection, upsert_mcp_server_internal,
-    EnsuredMcpConfigFile, McpConnectionTestResult, McpProviderConfig, McpScope,
+    set_mcp_server_enabled_internal, test_mcp_http_connection,
+    upsert_mcp_server_with_secrets_internal, EnsuredMcpConfigFile, McpConnectionTestResult,
+    McpProviderConfig, McpScope,
 };
 
 #[tauri::command]
@@ -24,14 +25,16 @@ pub async fn upsert_mcp_server(
     name: String,
     original_name: Option<String>,
     config_json: String,
+    secret_files: BTreeMap<String, String>,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        upsert_mcp_server_internal(
+        upsert_mcp_server_with_secrets_internal(
             &scope,
             &provider,
             &name,
             original_name.as_deref(),
             &config_json,
+            &secret_files,
         )
     })
     .await
