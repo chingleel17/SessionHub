@@ -17,13 +17,64 @@
 - Rust stable toolchain
 - PowerShell 7 或 Windows PowerShell
 
+安裝相依套件並啟動開發版：
+
 ```bash
 bun install
+bun run tauri dev
+```
+
+提交前執行檢查：
+
+```bash
+# 前端 Lint、型別檢查與建置、單元測試
 bun run lint
 bun run build
+bun test
+
+# Rust 格式、Lint 與單元測試
 cd src-tauri
+cargo fmt -- --check
+cargo clippy --all-targets --all-features -- -D warnings
 cargo test
 ```
+
+## 技術棧
+
+- 前端：React 19、TypeScript、Vite、React Query
+- 桌面框架：Tauri 2
+- 後端：Rust
+- 儲存：SQLite（rusqlite bundled）
+- 即時監控：`notify` filesystem watcher 與 provider hook bridge
+- UI：純 CSS、主題 token 與 responsive layout
+
+## 建置安裝檔
+
+### Windows
+
+```bash
+bun run tauri build
+```
+
+輸出位於 `src-tauri/target/release/bundle/`。
+
+### macOS
+
+macOS 圖示風格與原生 widget 需要完整的 Xcode（僅 Command Line Tools 不足）：
+
+```bash
+# 確認 actool 可用；若失敗，Xcode 未被選為目前的開發者目錄
+xcrun --find actool
+
+# 方式一：切換系統預設（需 sudo）
+sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+# 方式二：只對本次建置生效
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer bun run tauri build
+```
+
+- 一鍵打包用 `scripts/macos-package.sh`（加 `--install` 覆蓋安裝到 /Applications），內部會呼叫 `scripts/macos-inject-icon.sh`：把 `src-tauri/icons/macos/AppIcon.icon` 編譯為 `Assets.car`、寫入 `CFBundleIconName` 並重簽（預設 ad-hoc，可用 `CODESIGN_IDENTITY` 指定身分）。
+- 選單列圖示在 macOS 上為 template image（單色），由系統依淺色／深色外觀著色；用量等級以填充程度而非顏色呈現。
+- Dock 圖示的圖示風格（深色、clear／tinted）**只在打包後的 `.app` 生效**，`bun run tauri dev` 的未簽章 binary 不會套用。
 
 ## 程式碼規範
 

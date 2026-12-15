@@ -1,171 +1,87 @@
 # SessionHub
 
-> A desktop workspace for AI coding sessions on Windows: manage sessions, quotas, Plans & Specs, Agents, and MCP settings across multiple CLI providers.
+> One desktop window for the sessions, spec progress, and quotas scattered across your AI coding tools.
 
 [繁體中文](README.md) | English
 
 <p>
   <a href="https://github.com/chingleel17/SessionHub/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/chingleel17/SessionHub/ci.yml?branch=main&style=for-the-badge&label=CI" alt="CI status"></a>
   <a href="https://github.com/chingleel17/SessionHub/releases"><img src="https://img.shields.io/github/v/release/chingleel17/SessionHub?style=for-the-badge&color=7c3aed" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/platform-Windows-475569?style=for-the-badge" alt="Platform Windows">
-  <img src="https://img.shields.io/badge/license-MIT-16a34a?style=for-the-badge" alt="MIT License">
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-475569?style=for-the-badge" alt="Platform Windows, macOS">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-16a34a?style=for-the-badge" alt="MIT License"></a>
   <img src="https://img.shields.io/badge/stack-Tauri%202%20%2B%20React%2019%20%2B%20Rust-f97316?style=for-the-badge" alt="Tauri 2, React 19, Rust">
 </p>
 
-SessionHub is for developers who use GitHub Copilot CLI, OpenCode, Codex, Claude Code, or Antigravity. It brings sessions scattered across these tools into one place, so you can find your context, return to a terminal, and keep track of model quotas.
+## Why I built this
 
-## Features
+SessionHub started as a way to read specs. I develop with [OpenSpec](https://github.com/Fission-AI/OpenSpec), and without a separate tool, checking which specs exist and how far along each change is inside VS Code was a pain.
 
-- **Sessions across providers**: Scan sessions from five AI coding tools and see their projects, branches, summaries, and last update times.
-- **Project tabs and search**: Group sessions by working directory; search, tag, pin, and sort them.
-- **Dashboard and statistics**: Track session status on a board alongside token usage, interaction counts, and spending trends.
-- **Quota monitoring**: Check usage, remaining quota, and reset times by provider and model group.
-- **Tray and overlay**: Check quotas from the system tray; choose between compact and detailed overlay views.
-- **Plans & Specs**: Browse OpenSpec changes, specs, tasks, and `.sisyphus` plans.
-- **Agents and MCP management**: Inspect sync status and manage Agents, Skills, Commands, and MCP servers through the GUI.
-- **Hooks and live updates**: Use provider hooks to refresh sessions automatically and receive notifications when they change.
-- **Session actions**: Open a terminal, copy a resume command, edit `plan.md`, add notes and tags, or archive a session.
-- **Chinese and English UI**: Switch between Traditional Chinese and English.
+Then came another problem. Whenever a system update or an unexpected crash restarted my computer mid-task, I had to track down the session I was in, open a terminal again, and pick the conversation back up.
 
-## Supported Providers
+Quotas were no better. With several platforms in use, finding out how much was left, when it would reset, or whether I had any reset credits meant opening each platform's app or running its commands.
 
-| Provider | Session data source | Quota support |
-| --- | --- | --- |
-| GitHub Copilot CLI | `~/.copilot/session-state/` | Status and quota integration |
-| OpenCode | session/message/part data directories | Session statistics |
-| Codex | Codex data directory | Quota and reset credits |
-| Claude Code | `~/.claude/` | API quota |
-| Antigravity (Google Gemini) | `~/.gemini/` brain roots | Local language server RPC quota |
+So I put it all in one tool: one place to read specs, get back to sessions, and keep an eye on quotas. Managing agent and MCP settings came later.
 
-You can enable or disable each provider and set its data root in Settings. Available quota details depend on the provider version, sign-in status, and local environment.
+## What it solves
 
-## Screenshots
+| Before | With SessionHub |
+| --- | --- |
+| Opening files one by one in an editor to check specs and progress | Browse OpenSpec changes, specs, and task completion by project |
+| Hunting for sessions and reopening terminals after a restart | See local sessions from every platform by project, and resume one in a terminal with a click |
+| Not knowing what a conversation consumed | Check each session's token usage, models, and tool call counts |
+| Opening different apps or running commands to check quotas | See usage, reset times, and Codex reset credits from a desktop overlay or the system tray |
+| Editing each platform's agent config files separately | Manage Agents, Skills, Commands, and MCP servers in one interface |
 
-### Dashboard
+SessionHub supports GitHub Copilot CLI, OpenCode, Codex, Claude Code, and Antigravity. Available features vary by platform; see [Supported providers](docs/usage.en.md#supported-providers).
 
-See session counts, active projects, token usage, interaction counts, and spending in one place, and browse each project's sessions on a board.
+## See it in action
 
-![SessionHub Dashboard](./docs/screenshots/dashboard.png)
+### See how far along your specs are
 
-### Plans & Specs
-
-Browse active and archived OpenSpec changes, specs, and task progress within a project using Tree, List, or Cols views.
+Task completion is visible for every change. Open one to read its proposal, design, and tasks.
 
 ![Plans and Specs](./docs/screenshots/plans-and-specs.png)
 
-### Tray quota panel
+### Find and resume a session
 
-When SessionHub is minimized to the system tray, click its tray icon to see quota usage, reset times, and update status for providers such as Claude, Copilot, and Codex.
+The Dashboard groups sessions from every platform by project. Open a terminal from here to return to the original conversation.
 
-![Tray quota panel](./docs/screenshots/quota-tray.png)
+![SessionHub Dashboard](./docs/screenshots/dashboard.png)
 
-### Quota overlay
+### Keep quotas in view
 
-The overlay comes in two sizes: a compact view for quick checks and a full view with provider-grouped quota windows, progress bars, and reset times.
+The overlay stays on your desktop, so you don't have to switch windows. The compact version is for quick checks; the full version lists each platform's quota windows and reset times.
 
 ![Compact quota overlay](./docs/screenshots/quota-overlay-mini.png)
 
 ![Full quota overlay](./docs/screenshots/quota-overlay-full.png)
 
-## Installation
+### Use it inside Herdr App
 
-### Use an installer
+If you use Herdr App, install the integration from SessionHub's settings to see OpenSpec progress and quotas directly in Herdr. See [Herdr App integration](docs/usage.en.md#herdr-app-integration).
 
-1. Download the latest `.msi` or `-setup.exe` from [Releases](../../releases).
-2. Run the installer and follow its setup wizard.
-3. Launch SessionHub from the Start menu or desktop shortcut.
+## Getting started
 
-### Build from source
+Download the latest version from [Releases](../../releases):
 
-Requirements: Windows 10/11 x64, stable Rust, Node.js 22+, Bun, and at least one supported AI coding tool.
+- **Windows 10/11 x64**: Download the `.msi` or `-setup.exe` and follow the setup wizard.
+- **macOS (Apple Silicon)**: Download the `.dmg`. The app is ad-hoc signed, so right-click it and choose Open the first time you launch it.
 
-```bash
-bun install
-bun run tauri dev
-```
+Open Settings, enable the platforms you use, and return to the Dashboard to see your local sessions. For other settings, see the [usage guide](docs/usage.en.md#initial-setup).
 
-To build an installer:
+## Data and privacy
 
-```bash
-bun run tauri build
-```
+Session data is read from your computer, and notes and settings are stored there too. SessionHub has no cloud backend of its own and does not upload session content; it does contact each platform's service to check quotas. See the [usage guide](docs/usage.en.md#data-locations-and-privacy) for where data is stored.
 
-Output is written to `src-tauri/target/release/bundle/`.
+## Learn more
 
-### macOS build (experimental)
+- [Usage guide](docs/usage.en.md): initial setup, platform support, full feature list, and Herdr App integration
+- [Contributing guide](CONTRIBUTING.md) (Traditional Chinese): development environment, tech stack, building from source, and PR process
+- [Changelog](CHANGELOG.md) (Traditional Chinese): additions, changes, and fixes in each version
+- [Security policy](SECURITY.md) (Traditional Chinese): how to report vulnerabilities privately
 
-macOS icon styles and native widgets require the full Xcode installation (Command Line Tools alone are not enough):
-
-```bash
-# Check that actool is available; a failure means Xcode is not the active developer directory
-xcrun --find actool
-
-# Option 1: Change the system default (requires sudo)
-sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
-# Option 2: Apply only to this build
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer bun run tauri build
-```
-
-- For one-step packaging, use `scripts/macos-package.sh` (add `--install` to replace the app in /Applications). It calls `scripts/macos-inject-icon.sh` to compile `src-tauri/icons/macos/AppIcon.icon` into `Assets.car`, set `CFBundleIconName`, and re-sign the app (ad-hoc by default; set `CODESIGN_IDENTITY` to use another identity).
-- The macOS menu bar icon is a monochrome template image tinted by the system for light or dark mode; fill level, rather than color, indicates usage.
-- Dock icon styles (dark, clear, and tinted) **only apply to the packaged `.app`**; the unsigned `bun run tauri dev` binary does not use them.
-- The activity snapshot `activity-snapshot.json` is written to the App Group container (`~/Library/Group Containers/group.com.ching.sessionhub/`) when available, with the app data directory as a fallback.
-
-## Quick Start
-
-1. Open Settings, enable the providers you want to manage, and check their data roots.
-2. Set the PowerShell/pwsh path and, if needed, an external editor.
-3. Enable quota tracking, notifications, tray features, and hook integration as needed.
-4. Return to the Dashboard to find or open a session from a project tab.
-5. Click the tray icon to check quotas at any time; switch the overlay between compact and detailed views.
-
-## Data and Privacy
-
-SessionHub primarily reads local provider data. Settings and notes are stored under `%APPDATA%\SessionHub\`. Apart from quota queries required by the providers themselves, session content is not uploaded to a SessionHub-operated service; the project currently has no cloud backend of its own.
-
-| Data | Path |
-| --- | --- |
-| App settings | `%APPDATA%\SessionHub\settings.json` |
-| Notes, tags, and cache | `%APPDATA%\SessionHub\metadata.db` |
-| GitHub Copilot CLI sessions | `~/.copilot/session-state/` |
-| Claude Code sessions | `~/.claude/` |
-| Antigravity sessions | `~/.gemini/` |
-
-Do not post credentials, session content, or other sensitive information in issues, screenshots, or pull requests.
-
-## Tech Stack
-
-- Frontend: React 19, TypeScript, Vite, React Query
-- Desktop framework: Tauri 2
-- Backend: Rust
-- Storage: SQLite (bundled rusqlite)
-- Live monitoring: `notify` filesystem watcher and provider hook bridge
-- UI: plain CSS, theme tokens, and responsive layout
-
-## Development and Verification
-
-```bash
-# Frontend type check and build
-bun run build
-
-# Rust formatting, linting, and unit tests
-cd src-tauri
-cargo fmt -- --check
-cargo clippy --all-targets --all-features -- -D warnings
-cargo test
-```
-
-## Contributing and Reporting Issues
-
-Technical discussion, bug reports, and feature suggestions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for development and contribution guidelines.
-
-- Bugs or feature requests: open a GitHub [issue](../../issues/new/choose).
-- Security vulnerabilities: follow [SECURITY.md](SECURITY.md) to report privately rather than posting a public issue.
+Found a problem or want a feature? [Open an issue](../../issues/new/choose).
 
 ## License
 
 This project is licensed under the [MIT License](LICENSE). Third-party providers, CLIs, and icon assets remain subject to their respective licenses.
-
-## Changelog
-
-See [CHANGELOG.md](CHANGELOG.md).
