@@ -29,7 +29,7 @@ serde_json = { version = "1", features = ["preserve_order"] }
 serde_yaml = "0.9"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 ureq = { version = "3.4.0", features = ["native-tls", "json", "gzip"], default-features = false }
-walkdir = "2"
+walkdir = "3"
 sha2 = "0.11"
 toml_edit = "0.25.12"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
