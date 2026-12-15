@@ -11,7 +11,7 @@ pub(crate) struct ModelMetricsEntry {
     pub(crate) output_tokens: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SessionStats {
     pub(crate) output_tokens: u64,
@@ -399,23 +399,6 @@ pub(crate) struct ManualModelPricingInput {
     pub(crate) completion_usd_per_million: f64,
     pub(crate) cache_read_usd_per_million: Option<f64>,
     pub(crate) cache_write_usd_per_million: Option<f64>,
-}
-
-impl Default for SessionStats {
-    fn default() -> Self {
-        Self {
-            output_tokens: 0,
-            input_tokens: 0,
-            interaction_count: 0,
-            tool_call_count: 0,
-            duration_minutes: 0,
-            models_used: Vec::new(),
-            reasoning_count: 0,
-            tool_breakdown: BTreeMap::new(),
-            model_metrics: BTreeMap::new(),
-            is_live: false,
-        }
-    }
 }
 
 #[derive(Debug, Deserialize)]

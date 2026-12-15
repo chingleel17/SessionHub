@@ -603,19 +603,6 @@ fn usd_to_micros(estimate_usd: f64) -> Option<i64> {
     Some((estimate_usd.mul_add(1_000_000.0, 1e-9)).round() as i64)
 }
 
-#[cfg(test)]
-mod pricing_tests {
-    use super::usd_to_micros;
-
-    #[test]
-    fn estimated_cost_rounds_half_up_to_six_decimal_places() {
-        assert_eq!(usd_to_micros(0.000_000_5), Some(1));
-        assert_eq!(usd_to_micros(0.000_001_5), Some(2));
-        assert_eq!(usd_to_micros(0.000_001_4), Some(1));
-        assert_eq!(usd_to_micros(f64::NAN), None);
-    }
-}
-
 /// 從 message JSON 的 content 陣列中提取 tool_use 的工具名稱清單
 fn extract_tool_names_from_content(msg: &serde_json::Value) -> Vec<String> {
     let Some(content) = msg.get("content").and_then(|v| v.as_array()) else {
@@ -713,7 +700,7 @@ pub(crate) fn build_claude_usage_blocks(
     let mut blocks: Vec<ClaudeUsageBlock> = Vec::new();
 
     for entry in &entries {
-        let needs_new_block = blocks.last().map_or(true, |b: &ClaudeUsageBlock| {
+        let needs_new_block = blocks.last().is_none_or(|b: &ClaudeUsageBlock| {
             let block_end_ts = chrono::DateTime::parse_from_rfc3339(&b.end_time)
                 .map(|dt| dt.timestamp())
                 .unwrap_or(0);
@@ -798,4 +785,17 @@ pub(crate) fn build_claude_usage_blocks(
     }
 
     Ok(blocks)
+}
+
+#[cfg(test)]
+mod pricing_tests {
+    use super::usd_to_micros;
+
+    #[test]
+    fn estimated_cost_rounds_half_up_to_six_decimal_places() {
+        assert_eq!(usd_to_micros(0.000_000_5), Some(1));
+        assert_eq!(usd_to_micros(0.000_001_5), Some(2));
+        assert_eq!(usd_to_micros(0.000_001_4), Some(1));
+        assert_eq!(usd_to_micros(f64::NAN), None);
+    }
 }

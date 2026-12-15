@@ -495,7 +495,8 @@ mod tests {
         let complete = copilot_session(complete_dir.clone(), "complete-session".to_string());
 
         assert_eq!(
-            index_usage_batch_internal(&connection, &[complete.clone()]).expect("initial ingest"),
+            index_usage_batch_internal(&connection, std::slice::from_ref(&complete))
+                .expect("initial ingest"),
             1
         );
         assert_eq!(
@@ -519,7 +520,8 @@ mod tests {
         )
         .expect("write partial final record");
         assert_eq!(
-            index_usage_batch_internal(&connection, &[complete.clone()]).expect("pending ingest"),
+            index_usage_batch_internal(&connection, std::slice::from_ref(&complete))
+                .expect("pending ingest"),
             0
         );
         let retained_event_count: i64 = connection
@@ -548,7 +550,8 @@ mod tests {
         );
         fs::write(&events_path, repaired_content).expect("finish the interrupted JSONL record");
         assert_eq!(
-            index_usage_batch_internal(&connection, &[complete.clone()]).expect("resume ingest"),
+            index_usage_batch_internal(&connection, std::slice::from_ref(&complete))
+                .expect("resume ingest"),
             1
         );
         let resumed_event_count: i64 = connection
@@ -681,7 +684,7 @@ mod tests {
         let session = copilot_session(session_dir, "rewrite-session".to_string());
 
         assert_eq!(
-            index_usage_batch_internal(&connection, &[session.clone()])
+            index_usage_batch_internal(&connection, std::slice::from_ref(&session))
                 .expect("index full session"),
             1
         );

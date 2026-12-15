@@ -1299,7 +1299,7 @@ fn replace_usage_session_data_in_transaction(
             params![state.provider, state.session_id, state.source_identity],
         )
         .map_err(|error| format!("failed to replace usage source state: {error}"))?;
-    insert_usage_events(&transaction, events)?;
+    insert_usage_events(transaction, events)?;
     for summary in summaries {
         transaction
             .execute(
@@ -1457,7 +1457,7 @@ pub(crate) fn read_analytics_revision_internal(connection: &Connection) -> Resul
             [],
             |row| row.get::<_, i64>(0),
         )
-        .map(|revision| i64_to_u64(revision))
+        .map(i64_to_u64)
         .map_err(|error| format!("failed to read analytics revision: {error}"))
 }
 
@@ -1742,7 +1742,7 @@ pub(crate) fn delete_quota_snapshots_for_provider(
 }
 
 pub(crate) fn billing_period_for(reset_day: u8, now: &chrono::NaiveDate) -> String {
-    let day = reset_day.max(1).min(28) as u32;
+    let day = reset_day.clamp(1, 28) as u32;
     if now.day() >= day {
         format!("{}-{:02}", now.format("%Y-%m"), day)
     } else {
@@ -1756,7 +1756,7 @@ pub(crate) fn billing_period_for(reset_day: u8, now: &chrono::NaiveDate) -> Stri
 }
 
 pub(crate) fn next_reset_date_for(reset_day: u8, now: &chrono::NaiveDate) -> String {
-    let day = reset_day.max(1).min(28) as u32;
+    let day = reset_day.clamp(1, 28) as u32;
     if now.day() < day {
         chrono::NaiveDate::from_ymd_opt(now.year(), now.month(), day)
             .map(|d| d.to_string())
@@ -1773,6 +1773,7 @@ pub(crate) fn next_reset_date_for(reset_day: u8, now: &chrono::NaiveDate) -> Str
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn upsert_provider_quota(
     connection: &Connection,
     provider: &str,
@@ -1801,11 +1802,14 @@ pub(crate) fn upsert_provider_quota(
     Ok(())
 }
 
+/// 輸入、輸出、快取寫入、快取讀取 token 數與費用（美元）。
+pub(crate) type ProviderQuotaUsage = (u64, u64, u64, u64, f64);
+
 pub(crate) fn get_provider_quota_from_db(
     connection: &Connection,
     provider: &str,
     billing_period: &str,
-) -> Result<Option<(u64, u64, u64, u64, f64)>, String> {
+) -> Result<Option<ProviderQuotaUsage>, String> {
     let mut stmt = connection
         .prepare("SELECT input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, cost_usd FROM provider_quota WHERE provider = ?1 AND billing_period = ?2")
         .map_err(|e| format!("failed to prepare quota query: {e}"))?;
@@ -1848,7 +1852,7 @@ pub(crate) fn get_provider_quota_settings_from_db(
         Ok((
             limit_tokens.map(|v| v as u64),
             limit_usd,
-            (reset_day.max(1).min(28)) as u8,
+            reset_day.clamp(1, 28) as u8,
         ))
     } else {
         Ok((None, None, 1))
@@ -2637,7 +2641,7 @@ mod tests {
         let claude_event = usage_event("claude", "shared-session", "shared-event");
 
         assert_eq!(
-            upsert_usage_events(&connection, &[claude_event.clone()]).expect("insert"),
+            upsert_usage_events(&connection, std::slice::from_ref(&claude_event)).expect("insert"),
             1
         );
         assert_eq!(
@@ -2676,7 +2680,8 @@ mod tests {
         let connection = Connection::open_in_memory().expect("open usage db");
         init_db(&connection).expect("initialize usage db");
         let original = usage_event("claude", "session-atomic", "original");
-        upsert_usage_events(&connection, &[original.clone()]).expect("insert original event");
+        upsert_usage_events(&connection, std::slice::from_ref(&original))
+            .expect("insert original event");
         let revision_before = connection
             .query_row::<i64, _, _>(
                 "SELECT revision FROM analytics_revision WHERE singleton = 1",

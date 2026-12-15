@@ -118,8 +118,8 @@ fn save_settings_command_internal(
     let _save = SAVE_EFFECTS_GATE
         .lock()
         .map_err(|_| "無法鎖定設定儲存工作".to_string())?;
-    let effects = save_settings_and_sync_internal(&settings, update_reset_credits, || {
-        crate::app_setup::sync_autostart_registration(&app, &settings)
+    let effects = save_settings_and_sync_internal(settings, update_reset_credits, || {
+        crate::app_setup::sync_autostart_registration(app, settings)
             .map_err(|error| format!("failed to sync launch on startup: {error}"))
     })?;
     app.state::<super::openspec_snapshot::OpenSpecFeed>()
@@ -305,7 +305,7 @@ fn restart_session_watcher_command_internal(
     }
 
     restart_session_watcher_internal(
-        &app,
+        app,
         &watcher_state,
         copilot_root.as_deref(),
         opencode_root.as_deref(),

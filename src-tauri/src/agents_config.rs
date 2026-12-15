@@ -621,7 +621,7 @@ fn scan_agents_skills_layer_limited(
                     DiscoveryScope::Project,
                     Some(context),
                     &settings,
-                    &[provider.clone()],
+                    std::slice::from_ref(provider),
                 )?
             } else {
                 roots
@@ -812,7 +812,7 @@ fn scan_agents_skills_layer_limited(
                 })
         })
         .collect();
-    return Ok(SkillsScanResult {
+    Ok(SkillsScanResult {
         source_root: normalize_display_path(
             &roots
                 .first()
@@ -825,7 +825,7 @@ fn scan_agents_skills_layer_limited(
         discoveries,
         diagnostics,
         cli_skills,
-    });
+    })
 
     /*
     let prefs = match scope {
@@ -973,7 +973,7 @@ pub(crate) fn resource_scan_signature(
             hasher.update(path.to_string_lossy().as_bytes());
             hasher.update(metadata.len().to_le_bytes());
             hasher.update(
-                system_time_to_millis(metadata.modified().ok().unwrap_or(UNIX_EPOCH.into()))
+                system_time_to_millis(metadata.modified().ok().unwrap_or(UNIX_EPOCH))
                     .unwrap_or(0)
                     .to_le_bytes(),
             );
@@ -1520,14 +1520,14 @@ pub(crate) fn scan_agents_commands_with_providers(
                 })
         })
         .collect();
-    return Ok(CommandsScanResult {
+    Ok(CommandsScanResult {
         source_root: normalize_display_path(&canonical_root),
         commands,
         targets: target_infos,
         enabled_providers,
         discoveries,
         diagnostics,
-    });
+    })
 
     /*
     let source_root = commands_source_root(scope, &settings)?;
@@ -1840,12 +1840,15 @@ fn collect_skill_dirs(root: &Path, discovered: &mut BTreeMap<String, PathBuf>) {
     let _ = collect_skill_dirs_with_diagnostics(root, discovered);
 }
 
+/// 掃描到的 skill 情境（名稱與路徑）及診斷訊息。
+type SkillContextScan = (Vec<(String, PathBuf)>, Vec<String>);
+
 #[cfg(test)]
 fn collect_project_skill_contexts(
     root: &Path,
     ignored_paths: &[String],
     budget: u64,
-) -> Result<(Vec<(String, PathBuf)>, Vec<String>), String> {
+) -> Result<SkillContextScan, String> {
     collect_project_skill_contexts_layer(root, ignored_paths, budget, AgentsScanLayer::All)
 }
 
@@ -1854,7 +1857,7 @@ fn collect_project_skill_contexts_layer(
     ignored_paths: &[String],
     budget: u64,
     layer: AgentsScanLayer,
-) -> Result<(Vec<(String, PathBuf)>, Vec<String>), String> {
+) -> Result<SkillContextScan, String> {
     let root = root
         .canonicalize()
         .map_err(|error| format!("failed to resolve project root {}: {error}", root.display()))?;

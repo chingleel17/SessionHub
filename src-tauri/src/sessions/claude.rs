@@ -160,10 +160,9 @@ fn parse_claude_session_file(session_path: &Path, meta: SessionMeta) -> SessionI
         }
 
         // 只有非 meta 的 user/assistant entry 才算真實對話內容
-        if matches!(entry.entry_type.as_str(), "user" | "assistant") {
-            if entry.is_meta != Some(true) {
-                has_events = true;
-            }
+        if matches!(entry.entry_type.as_str(), "user" | "assistant") && entry.is_meta != Some(true)
+        {
+            has_events = true;
         }
     }
 

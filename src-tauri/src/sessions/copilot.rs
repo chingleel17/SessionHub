@@ -285,7 +285,7 @@ pub(crate) fn find_session_by_cwd_internal(
                             .file_name()
                             .map(|v| v.to_string_lossy().to_string())
                             .unwrap_or_default();
-                        let meta = read_session_meta(&connection, &session_id)?;
+                        let meta = read_session_meta(connection, &session_id)?;
                         return Ok(Some(parse_workspace_file(
                             &session_dir,
                             &workspace_path,

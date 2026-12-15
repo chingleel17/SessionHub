@@ -100,6 +100,7 @@ pub(crate) fn configure_msys_stackdump_suppression(command: &mut Command) {
 }
 
 #[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn get_sessions_internal(
     root_dir: Option<String>,
     opencode_root: Option<String>,
@@ -127,6 +128,7 @@ pub(crate) fn get_sessions_internal(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn scan_sessions(
     root_dir: Option<String>,
     opencode_root: Option<String>,
@@ -172,12 +174,12 @@ pub(crate) fn scan_sessions(
             .map_err(|_| "failed to lock copilot scan cache".to_string())?;
 
         if copilot_guard.is_none() {
-            let sessions = load_sessions_cache_from_db(&connection, Some(COPILOT_PROVIDER))
-                .unwrap_or_default();
+            let sessions =
+                load_sessions_cache_from_db(connection, Some(COPILOT_PROVIDER)).unwrap_or_default();
             let mtimes =
-                load_session_mtimes_from_db(&connection, COPILOT_PROVIDER).unwrap_or_default();
+                load_session_mtimes_from_db(connection, COPILOT_PROVIDER).unwrap_or_default();
             let (last_full_scan_at, last_cursor) =
-                load_scan_state_from_db(&connection, COPILOT_PROVIDER).unwrap_or((0, 0));
+                load_scan_state_from_db(connection, COPILOT_PROVIDER).unwrap_or((0, 0));
             *copilot_guard = Some(ProviderCache {
                 sessions,
                 session_mtimes: mtimes,
@@ -204,12 +206,12 @@ pub(crate) fn scan_sessions(
             let resolved_copilot = resolved_copilot?;
             if should_full_scan(&copilot_guard, copilot_force_full) {
                 let mut sessions =
-                    scan_session_dir(&resolved_copilot.join("session-state"), false, &connection)?;
+                    scan_session_dir(&resolved_copilot.join("session-state"), false, connection)?;
                 if show_archived {
                     sessions.extend(scan_session_dir(
                         &resolved_copilot.join("session-state-archive"),
                         true,
-                        &connection,
+                        connection,
                     )?);
                 }
 
@@ -233,14 +235,14 @@ pub(crate) fn scan_sessions(
                 scan_copilot_incremental_internal(
                     &resolved_copilot.join("session-state"),
                     false,
-                    &connection,
+                    connection,
                     &mut cache,
                 )?;
                 if show_archived {
                     scan_copilot_incremental_internal(
                         &resolved_copilot.join("session-state-archive"),
                         true,
-                        &connection,
+                        connection,
                         &mut cache,
                     )?;
                 }
@@ -267,10 +269,10 @@ pub(crate) fn scan_sessions(
                 .map_err(|_| "failed to lock opencode scan cache".to_string())?;
 
             if oc_guard.is_none() {
-                let sessions = load_sessions_cache_from_db(&connection, Some(OPENCODE_PROVIDER))
+                let sessions = load_sessions_cache_from_db(connection, Some(OPENCODE_PROVIDER))
                     .unwrap_or_default();
                 let (last_full_scan_at, last_cursor) =
-                    load_scan_state_from_db(&connection, OPENCODE_PROVIDER).unwrap_or((0, 0));
+                    load_scan_state_from_db(connection, OPENCODE_PROVIDER).unwrap_or((0, 0));
                 *oc_guard = Some(ProviderCache {
                     sessions,
                     session_mtimes: HashMap::new(),
@@ -344,12 +346,12 @@ pub(crate) fn scan_sessions(
                 .map_err(|_| "failed to lock codex scan cache".to_string())?;
 
             if codex_guard.is_none() {
-                let sessions = load_sessions_cache_from_db(&connection, Some(CODEX_PROVIDER))
+                let sessions = load_sessions_cache_from_db(connection, Some(CODEX_PROVIDER))
                     .unwrap_or_default();
                 let mtimes =
-                    load_session_mtimes_from_db(&connection, CODEX_PROVIDER).unwrap_or_default();
+                    load_session_mtimes_from_db(connection, CODEX_PROVIDER).unwrap_or_default();
                 let (last_full_scan_at, last_cursor) =
-                    load_scan_state_from_db(&connection, CODEX_PROVIDER).unwrap_or((0, 0));
+                    load_scan_state_from_db(connection, CODEX_PROVIDER).unwrap_or((0, 0));
                 *codex_guard = Some(ProviderCache {
                     sessions,
                     session_mtimes: mtimes,
@@ -365,7 +367,7 @@ pub(crate) fn scan_sessions(
                     .unwrap_or(true);
 
             if should_full_scan(&codex_guard, codex_force_full) {
-                match scan_codex_sessions_internal(codex_root, show_archived, &connection) {
+                match scan_codex_sessions_internal(codex_root, show_archived, connection) {
                     Ok(sessions) => {
                         let mtimes = build_codex_session_mtimes(&sessions);
                         *codex_guard = Some(ProviderCache {
@@ -417,12 +419,12 @@ pub(crate) fn scan_sessions(
                 .map_err(|_| "failed to lock claude scan cache".to_string())?;
 
             if claude_guard.is_none() {
-                let sessions = load_sessions_cache_from_db(&connection, Some(CLAUDE_PROVIDER))
+                let sessions = load_sessions_cache_from_db(connection, Some(CLAUDE_PROVIDER))
                     .unwrap_or_default();
                 let mtimes =
-                    load_session_mtimes_from_db(&connection, CLAUDE_PROVIDER).unwrap_or_default();
+                    load_session_mtimes_from_db(connection, CLAUDE_PROVIDER).unwrap_or_default();
                 let (last_full_scan_at, last_cursor) =
-                    load_scan_state_from_db(&connection, CLAUDE_PROVIDER).unwrap_or((0, 0));
+                    load_scan_state_from_db(connection, CLAUDE_PROVIDER).unwrap_or((0, 0));
                 *claude_guard = Some(ProviderCache {
                     sessions,
                     session_mtimes: mtimes,
@@ -438,7 +440,7 @@ pub(crate) fn scan_sessions(
                     .unwrap_or(true);
 
             if should_full_scan(&claude_guard, claude_force_full) {
-                match scan_claude_sessions_internal(claude_root, show_archived, &connection) {
+                match scan_claude_sessions_internal(claude_root, show_archived, connection) {
                     Ok(sessions) => {
                         let mtimes = build_claude_session_mtimes(&sessions);
                         *claude_guard = Some(ProviderCache {
@@ -490,12 +492,12 @@ pub(crate) fn scan_sessions(
                 .map_err(|_| "failed to lock antigravity scan cache".to_string())?;
 
             if antigravity_guard.is_none() {
-                let sessions = load_sessions_cache_from_db(&connection, Some(ANTIGRAVITY_PROVIDER))
+                let sessions = load_sessions_cache_from_db(connection, Some(ANTIGRAVITY_PROVIDER))
                     .unwrap_or_default();
-                let mtimes = load_session_mtimes_from_db(&connection, ANTIGRAVITY_PROVIDER)
+                let mtimes = load_session_mtimes_from_db(connection, ANTIGRAVITY_PROVIDER)
                     .unwrap_or_default();
                 let (last_full_scan_at, last_cursor) =
-                    load_scan_state_from_db(&connection, ANTIGRAVITY_PROVIDER).unwrap_or((0, 0));
+                    load_scan_state_from_db(connection, ANTIGRAVITY_PROVIDER).unwrap_or((0, 0));
                 *antigravity_guard = Some(ProviderCache {
                     sessions,
                     session_mtimes: mtimes,
@@ -514,7 +516,7 @@ pub(crate) fn scan_sessions(
                 match scan_antigravity_sessions_internal(
                     antigravity_root,
                     show_archived,
-                    &connection,
+                    connection,
                 ) {
                     Ok(sessions) => {
                         let mtimes = build_antigravity_session_mtimes(&sessions);

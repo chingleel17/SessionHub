@@ -124,7 +124,7 @@ pub async fn get_quota_snapshots(app: tauri::AppHandle) -> Result<Vec<QuotaSnaps
 fn get_current_quota_snapshots_internal(
     quota_cache: &QuotaCache,
 ) -> Result<Vec<QuotaSnapshot>, String> {
-    let mut snapshots = read_snapshots_from_cache(&quota_cache)?;
+    let mut snapshots = read_snapshots_from_cache(quota_cache)?;
     let settings = load_settings_internal()?;
     let scope = crate::quota::codex::resolve_credentials(&settings)
         .ok()
@@ -214,7 +214,7 @@ fn refresh_quota_command_internal(
             prune_disabled_provider_quota(&conn, &quota_cache, &settings.quota_enabled_providers);
     }
 
-    crate::emit_quota_snapshots_updated(&app);
+    crate::emit_quota_snapshots_updated(app);
     app.state::<crate::quota::reset_credit_automation::AutomationState>()
         .request_refresh();
 

@@ -248,7 +248,7 @@ fn is_pid_alive(pid: u32) -> bool {
     const STILL_ACTIVE: u32 = 259;
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if handle == std::ptr::null_mut() {
+        if handle.is_null() {
             return false;
         }
         let mut exit_code: u32 = 0;
