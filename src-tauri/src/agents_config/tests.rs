@@ -1011,7 +1011,7 @@ fn agents_root_link_physical_directory_statuses_and_create_protection() {
             AgentsRootLinkStatus::Linked
         );
 
-        fs::remove_dir(&agents_root.join("skills")).expect("remove skills link");
+        fs::remove_dir(agents_root.join("skills")).expect("remove skills link");
         fs::create_dir_all(agents_root.join("skills")).expect("create physical skills copy");
         assert_eq!(
             check_agents_root_link_against(&agents_root, &source_root).expect("check copied item"),

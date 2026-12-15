@@ -88,6 +88,7 @@ pub(crate) fn extract_opencode_session_texts(message_dir: &Path) -> Vec<String> 
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_opencode_session_info(
     session_dir: PathBuf,
     metadata_conn: &Connection,

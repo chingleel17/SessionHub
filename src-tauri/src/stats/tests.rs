@@ -135,8 +135,10 @@ fn bulk_stats_rebuild_a_hidden_archive_without_importing_another_roots_stats() {
         .execute("UPDATE sessions_cache SET is_archived = 1", [])
         .unwrap();
 
-    let recovered =
-        crate::commands::get_all_session_stats_internal(&connection, &[archive_dir.clone()]);
+    let recovered = crate::commands::get_all_session_stats_internal(
+        &connection,
+        std::slice::from_ref(&archive_dir),
+    );
     assert_eq!(recovered[&archive_dir].duration_minutes, 9);
     assert_eq!(
         recovered[&archive_dir].tool_breakdown,

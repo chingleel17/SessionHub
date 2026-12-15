@@ -86,51 +86,6 @@ pub(crate) fn reconcile_autostart_on_startup(app: &tauri::AppHandle, settings: &
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::sync_autostart_registration_with;
-
-    #[test]
-    fn sync_enables_when_requested() {
-        let result = sync_autostart_registration_with(true, || Ok(()), || panic!("disable"));
-        assert!(result.is_ok());
-    }
-
-    #[test]
-    fn sync_disables_when_not_requested() {
-        let result = sync_autostart_registration_with(false, || panic!("enable"), || Ok(()));
-        assert!(result.is_ok());
-    }
-
-    #[test]
-    fn sync_preserves_failure_for_the_caller_to_report() {
-        let result = sync_autostart_registration_with(
-            true,
-            || Err("registration failed".to_string()),
-            || Ok(()),
-        );
-        assert_eq!(result, Err("registration failed".to_string()));
-    }
-
-    #[test]
-    fn dev_build_skips_autostart_registration() {
-        // dev 與正式版共用 settings.json，但 autostart 登錄名稱依 productName 分開。
-        // dev build 必須跳過註冊，否則共用的 launch_on_startup 會讓 dev 版也進開機啟動。
-        assert_eq!(
-            super::should_skip_autostart_registration(),
-            cfg!(debug_assertions)
-        );
-    }
-
-    #[test]
-    fn dev_build_skips_autostart_synchronization() {
-        // dev 版共用正式版設定，但儲存設定時不可寫入或移除任何登錄項目。
-        let launch_on_startup = true;
-        let should_sync = launch_on_startup && !super::should_skip_autostart_registration();
-        assert_eq!(should_sync, !cfg!(debug_assertions));
-    }
-}
-
 /// Quota monitoring 啟動：讀 DB 快取 + spawn 一次性背景執行緒做首次刷新。
 pub(crate) fn setup_quota_monitoring(
     app: &tauri::App,
@@ -320,4 +275,49 @@ pub(crate) fn build_tray_icon(app: &tauri::App) -> tauri::Result<()> {
         .build(app)?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sync_autostart_registration_with;
+
+    #[test]
+    fn sync_enables_when_requested() {
+        let result = sync_autostart_registration_with(true, || Ok(()), || panic!("disable"));
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn sync_disables_when_not_requested() {
+        let result = sync_autostart_registration_with(false, || panic!("enable"), || Ok(()));
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn sync_preserves_failure_for_the_caller_to_report() {
+        let result = sync_autostart_registration_with(
+            true,
+            || Err("registration failed".to_string()),
+            || Ok(()),
+        );
+        assert_eq!(result, Err("registration failed".to_string()));
+    }
+
+    #[test]
+    fn dev_build_skips_autostart_registration() {
+        // dev 與正式版共用 settings.json，但 autostart 登錄名稱依 productName 分開。
+        // dev build 必須跳過註冊，否則共用的 launch_on_startup 會讓 dev 版也進開機啟動。
+        assert_eq!(
+            super::should_skip_autostart_registration(),
+            cfg!(debug_assertions)
+        );
+    }
+
+    #[test]
+    fn dev_build_skips_autostart_synchronization() {
+        // dev 版共用正式版設定，但儲存設定時不可寫入或移除任何登錄項目。
+        let launch_on_startup = true;
+        let should_sync = launch_on_startup && !super::should_skip_autostart_registration();
+        assert_eq!(should_sync, !cfg!(debug_assertions));
+    }
 }

@@ -571,7 +571,7 @@ fn process_provider_bridge_record(
                 .conn
                 .lock()
                 .map_err(|e| format!("db lock poisoned: {e}"))?;
-            match find_session_by_cwd_internal(&copilot_root, cwd, &*conn)? {
+            match find_session_by_cwd_internal(&copilot_root, cwd, &conn)? {
                 Some(session) => {
                     let payload = SessionTargetedPayload {
                         session_id: session.id.clone(),
@@ -829,18 +829,15 @@ fn parse_bridge_record(
         )
     })?;
 
-    let get_str =
-        |key: &str| -> Option<String> { raw.get(key).and_then(|v| coerce_json_string(v)) };
+    let get_str = |key: &str| -> Option<String> { raw.get(key).and_then(coerce_json_string) };
     let get_req_str = |key: &str| -> Result<String, String> {
-        raw.get(key)
-            .and_then(|v| coerce_json_string(v))
-            .ok_or_else(|| {
-                format!(
-                    "missing required field '{}' in bridge file {}",
-                    key,
-                    bridge_path.display()
-                )
-            })
+        raw.get(key).and_then(coerce_json_string).ok_or_else(|| {
+            format!(
+                "missing required field '{}' in bridge file {}",
+                key,
+                bridge_path.display()
+            )
+        })
     };
     let get_u32 = |key: &str, default: u32| -> u32 {
         raw.get(key)

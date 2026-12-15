@@ -388,7 +388,7 @@ pub(crate) fn create_provider_bridge_watcher(
                                 let last = state.get(provider.as_str()).copied();
                                 let debounce = Duration::from_secs(30);
                                 let should = last
-                                    .map_or(true, |t| now.saturating_duration_since(t) >= debounce);
+                                    .is_none_or(|t| now.saturating_duration_since(t) >= debounce);
                                 if should {
                                     state.insert(provider.clone(), now);
                                 }

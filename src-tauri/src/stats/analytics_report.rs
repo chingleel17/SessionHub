@@ -1067,17 +1067,16 @@ fn build_coverage(
         ("estimatedUsd", values.estimated_usd),
         ("copilotPoints", values.copilot_points),
     ] {
-        let status = if value.missing_field_event_count > 0 {
-            AnalyticsCoverageStatus::Partial
-        } else if providers.iter().any(|provider| {
-            matches!(
-                provider.status,
-                AnalyticsCoverageStatus::Pending
-                    | AnalyticsCoverageStatus::Unsupported
-                    | AnalyticsCoverageStatus::Error
-                    | AnalyticsCoverageStatus::SummaryOnly
-            )
-        }) {
+        let status = if value.missing_field_event_count > 0
+            || providers.iter().any(|provider| {
+                matches!(
+                    provider.status,
+                    AnalyticsCoverageStatus::Pending
+                        | AnalyticsCoverageStatus::Unsupported
+                        | AnalyticsCoverageStatus::Error
+                        | AnalyticsCoverageStatus::SummaryOnly
+                )
+            }) {
             AnalyticsCoverageStatus::Partial
         } else {
             AnalyticsCoverageStatus::Complete

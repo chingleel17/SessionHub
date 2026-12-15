@@ -395,7 +395,7 @@ fn diagnostic(
     let mut message = sanitize_diagnostic(&clean_text(message.as_bytes()));
     if message.len() > MAX_DIAGNOSTIC_BYTES {
         message.truncate(MAX_DIAGNOSTIC_BYTES);
-        message.push_str("…");
+        message.push('…');
     }
     DiscoveryDiagnostic {
         provider_id: provider.to_string(),

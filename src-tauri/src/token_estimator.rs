@@ -37,7 +37,7 @@ pub(crate) fn estimate_mixed_text(content: &str) -> FileContentMetrics {
 }
 
 fn ceil_divide_by_four(value: &mut u64) -> u64 {
-    let result = (*value + 3) / 4;
+    let result = (*value).div_ceil(4);
     *value = 0;
     result
 }

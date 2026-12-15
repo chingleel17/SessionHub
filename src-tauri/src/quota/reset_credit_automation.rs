@@ -199,6 +199,7 @@ fn prior_result(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn dispatch(
     host: &impl Host,
     db: &DbState,
@@ -627,6 +628,7 @@ impl Engine {
         Ok(status)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_auto(
         &mut self,
         host: &impl Host,

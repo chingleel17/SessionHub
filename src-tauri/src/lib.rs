@@ -506,7 +506,7 @@ pub fn run() {
                     let _ = window.hide();
                 }
             }
-            app_setup::reconcile_autostart_on_startup(&app.handle(), &settings);
+            app_setup::reconcile_autostart_on_startup(app.handle(), &settings);
             ensure_logs_dir();
             provider::ensure_claude_hook_scripts_installed(Some(
                 settings.hook_scripts_path.as_str(),

@@ -77,17 +77,15 @@ pub async fn search_session_content(
     query: String,
     sessions: Vec<SessionSearchTarget>,
 ) -> Result<Vec<String>, String> {
-    Ok(tauri::async_runtime::spawn_blocking(move || {
-        search_session_content_internal(&query, &sessions)
-    })
-    .await
-    .map_err(|error| format!("failed to join content search task: {error}"))?)
+    tauri::async_runtime::spawn_blocking(move || search_session_content_internal(&query, &sessions))
+        .await
+        .map_err(|error| format!("failed to join content search task: {error}"))
 }
 
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use rusqlite::Connection;
@@ -247,7 +245,7 @@ mod tests {
         std::env::temp_dir().join(format!("session-hub-content-search-{name}-{suffix}"))
     }
 
-    fn copilot_target(root: &PathBuf, id: &str, content: &str) -> SessionSearchTarget {
+    fn copilot_target(root: &Path, id: &str, content: &str) -> SessionSearchTarget {
         let session_dir = root.join(id);
         fs::create_dir_all(&session_dir).expect("create session directory");
         fs::write(
@@ -360,6 +358,8 @@ pub(crate) fn get_all_session_stats_internal(
 }
 
 #[tauri::command]
+// 參數對應前端 invoke 的引數名稱，合併成 struct 會改變 IPC 介面。
+#[allow(clippy::too_many_arguments)]
 pub async fn get_sessions(
     root_dir: Option<String>,
     opencode_root: Option<String>,
@@ -501,7 +501,7 @@ pub fn delete_session(
         .conn
         .lock()
         .map_err(|e| format!("db lock poisoned: {e}"))?;
-    delete_session_internal(&resolved_root, &session_id, &*conn)
+    delete_session_internal(&resolved_root, &session_id, &conn)
 }
 
 #[tauri::command]
@@ -514,7 +514,7 @@ pub fn delete_empty_sessions(
         .conn
         .lock()
         .map_err(|e| format!("db lock poisoned: {e}"))?;
-    delete_empty_sessions_internal(&resolved_root.to_string_lossy(), &*conn)
+    delete_empty_sessions_internal(&resolved_root.to_string_lossy(), &conn)
 }
 
 #[tauri::command]
@@ -624,7 +624,7 @@ pub fn upsert_session_meta(
         .conn
         .lock()
         .map_err(|e| format!("db lock poisoned: {e}"))?;
-    upsert_session_meta_internal(&*conn, &session_id, notes, tags)
+    upsert_session_meta_internal(&conn, &session_id, notes, tags)
 }
 
 #[tauri::command]
@@ -633,7 +633,7 @@ pub fn delete_session_meta(session_id: String, db: State<'_, DbState>) -> Result
         .conn
         .lock()
         .map_err(|e| format!("db lock poisoned: {e}"))?;
-    delete_session_meta_internal(&*conn, &session_id)
+    delete_session_meta_internal(&conn, &session_id)
 }
 
 #[tauri::command]
@@ -647,5 +647,5 @@ pub fn get_session_by_cwd(
         .conn
         .lock()
         .map_err(|e| format!("db lock poisoned: {e}"))?;
-    find_session_by_cwd_internal(&copilot_root, &cwd, &*conn)
+    find_session_by_cwd_internal(&copilot_root, &cwd, &conn)
 }

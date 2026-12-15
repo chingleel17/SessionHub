@@ -76,8 +76,8 @@ pub(crate) fn get_copilot_activity_status(
         "tool.execution_start" | "assistant.turn_start" if minutes_since < 30 => {
             let detail = last_tool.as_deref().map(|tool| {
                 match tool {
-                    t if matches!(t, "edit" | "write" | "patch" | "create") => "file_op",
-                    t if matches!(t, "task" | "subtask" | "call_omo_agent") => "sub_agent",
+                    "edit" | "write" | "patch" | "create" => "file_op",
+                    "task" | "subtask" | "call_omo_agent" => "sub_agent",
                     _ => "tool_call",
                 }
                 .to_string()

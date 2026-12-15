@@ -534,7 +534,7 @@ impl QuotaAdapter for ClaudeAdapter {
             let used_cents = eu.get("used_credits")?.as_f64().unwrap_or(0.0);
             let used_credits = used_cents / 100.0; // cents → dollars
             let monthly_limit_cents = eu.get("monthly_limit").and_then(|v| v.as_u64());
-            let monthly_limit = monthly_limit_cents.map(|c| c); // store as cents for now
+            let monthly_limit = monthly_limit_cents; // store as cents for now
             let utilization = monthly_limit_cents.map(|limit| {
                 if limit > 0 {
                     used_cents / limit as f64
