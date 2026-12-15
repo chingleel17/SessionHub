@@ -1514,6 +1514,7 @@ function App() {
       name: string;
       originalName?: string | null;
       configJson: string;
+      secretFiles: Record<string, string>;
     }) => {
       const context = mcpMutationContext(params.scope);
       return invoke("upsert_mcp_server", params).then(() => context);
@@ -2532,8 +2533,8 @@ function App() {
     mcpError: globalMcpConfigsQuery.error ? resolveErrorMessage(globalMcpConfigsQuery.error, t("toast.toolOpenFailed")) : undefined,
     onRefreshMcp: () => handleRefreshResource("mcp", "global"),
     onActiveTabChange: setGlobalAgentsTab,
-    onUpsertMcpServer: (provider, name, originalName, configJson) =>
-      upsertMcpServerMutation.mutateAsync({ scope: { kind: "global" }, provider, name, originalName, configJson }),
+    onUpsertMcpServer: (provider, name, originalName, configJson, secretFiles) =>
+      upsertMcpServerMutation.mutateAsync({ scope: { kind: "global" }, provider, name, originalName, configJson, secretFiles }),
     onDeleteMcpServer: (provider, name) =>
       deleteMcpServerMutation.mutateAsync({ scope: { kind: "global" }, provider, name }),
     onSetMcpServerEnabled: (provider, name, enabled) =>
@@ -2828,13 +2829,14 @@ function App() {
                mcpFetching={projectMcpConfigsQuery.isFetching}
                mcpError={projectMcpConfigsQuery.error ? resolveErrorMessage(projectMcpConfigsQuery.error, t("toast.toolOpenFailed")) : undefined}
                onRefreshMcp={() => handleRefreshResource("mcp", activeProject.pathLabel)}
-              onUpsertMcpServer={(provider, name, originalName, configJson) =>
+              onUpsertMcpServer={(provider, name, originalName, configJson, secretFiles) =>
                 upsertMcpServerMutation.mutateAsync({
                   scope: { kind: "project", projectCwd: activeProject.pathLabel },
                   provider,
                   name,
                   originalName,
                   configJson,
+                  secretFiles,
                 })
               }
               onDeleteMcpServer={(provider, name) =>

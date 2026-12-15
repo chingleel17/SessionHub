@@ -13,6 +13,11 @@
 
 ## [Unreleased]
 
+### 新增
+
+- MCP server 編輯表單新增「驗證方式」（Bearer Token、API Key），環境變數改為逐列編輯並可貼上 `.env` 內容
+- 可為 token、header 與環境變數選擇存放位置，避免寫入設定檔：OpenCode 以及 Claude、Codex 的 HTTP server 存到 `~/.secrets`，其餘改為引用環境變數
+
 ## [0.1.11] - 2026-11-30
 
 ### 新增

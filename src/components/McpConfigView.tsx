@@ -1,9 +1,25 @@
 import { useEffect, useMemo, useState } from "react";
 import { useI18n } from "../i18n/I18nProvider";
 import type { McpProviderConfig, McpScope, McpServerEntry } from "../types";
+import {
+  adaptField,
+  emptyField,
+  fieldFromValue,
+  fieldStorages,
+  fromDollarReferences,
+  nativeEnvFields,
+  nativeHeaderFields,
+  parseForwardedEnv,
+  parseHeadersHelper,
+  planFields,
+  usesDollarReferences,
+  type FieldErrorKey,
+  type McpField,
+} from "../utils/mcpSecrets";
 import { compareProviders } from "../utils/providerOrder";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { AddIcon, AutoDetectIcon, CopyToIcon, DeleteIcon, EditNotesIcon, ExternalLinkIcon, EyeIcon, EyeOffIcon, FolderIcon, RefreshIcon } from "./Icons";
+import { McpFieldRows, McpFileNameInput, McpStorageSelect, McpValueInput } from "./McpFieldRows";
+import { AutoDetectIcon, CopyToIcon, DeleteIcon, EditNotesIcon, ExternalLinkIcon, FolderIcon, RefreshIcon } from "./Icons";
 import { CollapsibleSection } from "./CollapsibleSection";
 import { Button } from "./ui/Button";
 import { IconButton } from "./ui/IconButton";
@@ -25,6 +41,7 @@ export type McpScopeGroup = {
     name: string,
     originalName: string | null | undefined,
     configJson: string,
+    secretFiles: Record<string, string>,
   ) => Promise<unknown>;
   onDelete: (provider: string, name: string) => Promise<unknown>;
   onSetEnabled: (provider: string, name: string, enabled: boolean) => Promise<unknown>;
@@ -40,17 +57,8 @@ type Props = {
   groups: McpScopeGroup[];
 };
 
-/** HTTP header 單列：value 常帶有 token（如 Authorization），介面上以密碼欄位遮蔽並可個別顯示/隱藏；
- *  注意這僅避免螢幕外洩，設定檔寫入磁碟仍是明文，MCP 協定本身即是如此。 */
-type HeaderRow = {
-  key: string;
-  value: string;
-  revealed: boolean;
-};
-
-function emptyHeaderRow(): HeaderRow {
-  return { key: "", value: "", revealed: false };
-}
+/** HTTP 驗證方式；none 亦適用於由平台自行以 OAuth 登入的 server。 */
+type McpAuthType = "none" | "bearer" | "apiKey";
 
 type EditorState = {
   originalName: string | null;
@@ -59,12 +67,15 @@ type EditorState = {
   name: string;
   formType: McpServerFormType;
   url: string;
-  headerRows: HeaderRow[];
+  authType: McpAuthType;
+  /** 驗證用的 header；bearer 的值不含 `Bearer ` 前綴。 */
+  authField: McpField;
+  headerRows: McpField[];
   packageName: string;
   extraArgsText: string;
   commandPath: string;
   argsText: string;
-  envText: string;
+  envRows: McpField[];
   customJson: string;
   error: string | null;
 };
@@ -90,58 +101,34 @@ function emptyEditor(): EditorState {
     name: "",
     formType: "http",
     url: "",
+    authType: "none",
+    authField: emptyField(),
     headerRows: [],
     packageName: "",
     extraArgsText: "",
     commandPath: "",
     argsText: "",
-    envText: "",
+    envRows: [],
     customJson: "{\n}",
     error: null,
   };
 }
 
-/** headerRows 轉為組裝設定用的 Record；key/value 皆空白的列忽略。重複 key 後者覆蓋前者。 */
-function headerRowsToRecord(rows: HeaderRow[]): Record<string, string> {
-  const result: Record<string, string> = {};
-  for (const row of rows) {
-    const key = row.key.trim();
-    if (!key) continue;
-    result[key] = row.value;
+function recordToFields(record: Record<string, unknown>, provider: string): McpField[] {
+  return Object.entries(record).map(([key, value]) =>
+    fieldFromValue(key, typeof value === "string" ? value : JSON.stringify(value), provider));
+}
+
+/** 從既有 headers 中辨識出驗證用的一列，其餘歸為額外 headers。 */
+function splitAuthHeader(headers: Record<string, unknown>, provider: string): Pick<EditorState, "authType" | "authField" | "headerRows"> {
+  const rows = recordToFields(headers, provider);
+  for (const [index, [key, value]] of Object.entries(headers).entries()) {
+    const token = key.toLowerCase() === "authorization" && typeof value === "string" ? /^Bearer +(\S.*)$/i.exec(value)?.[1] : undefined;
+    if (token) return { authType: "bearer", authField: fieldFromValue(key, token, provider), headerRows: rows.filter((_, i) => i !== index) };
   }
-  return result;
-}
-
-function headersToRows(headers: Record<string, unknown> | undefined): HeaderRow[] {
-  if (!headers) return [];
-  return Object.entries(headers).map(([key, value]) => ({
-    key,
-    value: typeof value === "string" ? value : JSON.stringify(value),
-    revealed: false,
-  }));
-}
-
-/** 解析每行一組的 key-value 文字（分隔符 `=` 或 `:`），空白行忽略；格式錯誤回傳 null。 */
-function parseKeyValueLines(text: string, separator: "=" | ":"): Record<string, string> | null {
-  const result: Record<string, string> = {};
-  for (const rawLine of text.split("\n")) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    const index = line.indexOf(separator);
-    if (index <= 0) return null;
-    const key = line.slice(0, index).trim();
-    const value = line.slice(index + 1).trim();
-    if (!key) return null;
-    result[key] = value;
-  }
-  return result;
-}
-
-function keyValueToLines(record: Record<string, unknown> | undefined, separator: "=" | ":"): string {
-  if (!record) return "";
-  return Object.entries(record)
-    .map(([key, value]) => `${key}${separator}${typeof value === "string" ? value : JSON.stringify(value)}`)
-    .join("\n");
+  const index = rows.findIndex((row) => /auth|token|secret|key/i.test(row.key));
+  if (index < 0) return { authType: "none", authField: emptyField(), headerRows: rows };
+  return { authType: "apiKey", authField: rows[index], headerRows: rows.filter((_, i) => i !== index) };
 }
 
 function splitArgsText(text: string): string[] {
@@ -182,7 +169,7 @@ function summarizeConfig(configJson: string): string {
 
 type ParsedConfigFields = Pick<
   EditorState,
-  "formType" | "url" | "headerRows" | "packageName" | "extraArgsText" | "commandPath" | "argsText" | "envText"
+  "formType" | "url" | "authType" | "authField" | "headerRows" | "packageName" | "extraArgsText" | "commandPath" | "argsText" | "envRows"
 > & {
   /** 若輸入是整段設定檔（外層包著 mcpServers/mcp_servers/mcp 區段），解出的 server 名稱。 */
   detectedName?: string;
@@ -199,12 +186,14 @@ type ParsedConfigFields = Pick<
 const CUSTOM_PARSE_FIELDS: ParsedConfigFields = {
   formType: "custom",
   url: "",
+  authType: "none",
+  authField: emptyField(),
   headerRows: [],
   packageName: "",
   extraArgsText: "",
   commandPath: "",
   argsText: "",
-  envText: "",
+  envRows: [],
 };
 
 /** 各 provider 設定檔內，MCP server 清單所在的區段鍵（對應 src-tauri/src/mcp_config.rs 的 provider_spec）。
@@ -240,7 +229,7 @@ function unwrapKnownSection(parsed: Record<string, unknown>): UnwrapResult {
 
 /** 將原生 MCP server JSON 解析為結構化表單欄位（D12）；無法對應者回 custom。
  *  供「反解析既有設定」與「自訂 JSON 自動解析」按鈕共用。 */
-function parseConfigJson(configJson: string): ParsedConfigFields {
+function parseConfigJson(configJson: string, provider: string): ParsedConfigFields {
   let raw: Record<string, unknown>;
   try {
     const value = JSON.parse(configJson);
@@ -257,6 +246,11 @@ function parseConfigJson(configJson: string): ParsedConfigFields {
     : { value: unwrapped.value, detectedName: undefined as string | undefined };
 
   const knownKeys = new Set(["type", "url", "headers", "http_headers", "command", "args", "env", "environment", "enabled", "disabled", "description"]);
+  // 只有能完整還原為表單欄位的引用設定才視為已知；其他 helper 指令保留為自訂 JSON。
+  const helperHeaders = parseHeadersHelper(parsed.headersHelper ?? parsed.http_headers_helper);
+  if (helperHeaders) knownKeys.add(parsed.headersHelper === undefined ? "http_headers_helper" : "headersHelper");
+  const forwardedEnv = parseForwardedEnv(parsed.env_vars);
+  if (forwardedEnv) knownKeys.add("env_vars");
   const unknownKeys = Object.keys(parsed).filter((key) => !knownKeys.has(key));
   if (unknownKeys.length > 0) {
     // 有 url 或 command 代表這看起來就是一份合法的 MCP server 設定，只是帶有結構化表單
@@ -276,7 +270,7 @@ function parseConfigJson(configJson: string): ParsedConfigFields {
       ...CUSTOM_PARSE_FIELDS,
       formType: "http",
       url: parsed.url,
-      headerRows: headersToRows(headers && typeof headers === "object" ? headers as Record<string, unknown> : undefined),
+      ...splitAuthHeader({ ...(headers && typeof headers === "object" ? headers : {}), ...helperHeaders }, provider),
       detectedName,
     };
   }
@@ -293,7 +287,7 @@ function parseConfigJson(configJson: string): ParsedConfigFields {
   const args = Array.isArray(parsed.args) ? parsed.args.map(String) : commandParts.slice(1);
   const executable = commandParts[0];
   const env = (parsed.env ?? parsed.environment) as Record<string, unknown> | undefined;
-  const envText = keyValueToLines(env && typeof env === "object" ? env as Record<string, unknown> : undefined, "=");
+  const envRows = recordToFields({ ...(env && typeof env === "object" ? env : {}), ...forwardedEnv }, provider);
 
   if (executable === "npx") {
     const withoutYes = args[0] === "-y" ? args.slice(1) : args;
@@ -303,7 +297,7 @@ function parseConfigJson(configJson: string): ParsedConfigFields {
       formType: "npx",
       packageName: withoutYes[0],
       extraArgsText: withoutYes.slice(1).join("\n"),
-      envText,
+      envRows,
       detectedName,
     };
   }
@@ -313,19 +307,19 @@ function parseConfigJson(configJson: string): ParsedConfigFields {
     formType: "binary",
     commandPath: executable,
     argsText: args.join("\n"),
-    envText,
+    envRows,
     detectedName,
   };
 }
 
 /** 反解析既有設定值到結構化表單（D12）。 */
-function editorFromEntry(entry: McpServerEntry): EditorState {
+function editorFromEntry(entry: McpServerEntry, provider: string): EditorState {
   const {
     detectedName: _detectedName,
     parseErrorKind: _parseErrorKind,
     unsupportedFieldNames: _unsupportedFieldNames,
     ...parsed
-  } = parseConfigJson(entry.configJson);
+  } = parseConfigJson(entry.configJson, provider);
   return {
     ...emptyEditor(),
     originalName: entry.name,
@@ -335,11 +329,23 @@ function editorFromEntry(entry: McpServerEntry): EditorState {
   };
 }
 
-/** 依 provider 將表單欄位組裝為該平台原生 schema（D12）。回傳 JSON 字串或錯誤鍵。 */
+/** 目前表單類型要寫入的 headers 或環境變數；HTTP 的驗證設定也視為一列 header。 */
+function editorFields(editor: EditorState): Parameters<typeof planFields>[0] {
+  if (editor.formType === "custom") return [];
+  if (editor.formType !== "http") return editor.envRows;
+  if (editor.authType === "none") return editor.headerRows;
+  return [{ ...editor.authField, required: true, ...(editor.authType === "bearer" ? { prefix: "Bearer " } : {}) }, ...editor.headerRows];
+}
+
+type AssembleErrorKey = "invalidJson" | "urlRequired" | "packageRequired" | "commandRequired" | "referenceUnsupported";
+
+/** 依 provider 將表單欄位組裝為該平台原生 schema（D12）。回傳 JSON 字串或錯誤鍵。
+ *  values 為 planFields 產生的 headers 或環境變數。 */
 function assembleConfig(
   editor: EditorState,
   provider: string,
-): { configJson: string } | { errorKey: "invalidJson" | "urlRequired" | "packageRequired" | "commandRequired" | "invalidKeyValue" } {
+  values: Record<string, string>,
+): { configJson: string } | { errorKey: AssembleErrorKey } {
   if (editor.formType === "custom") {
     try {
       const parsed = JSON.parse(editor.customJson);
@@ -353,24 +359,21 @@ function assembleConfig(
   if (editor.formType === "http") {
     const url = editor.url.trim();
     if (!url) return { errorKey: "urlRequired" };
-    const hasBlankKeyWithValue = editor.headerRows.some((row) => !row.key.trim() && row.value.trim());
-    if (hasBlankKeyWithValue) return { errorKey: "invalidKeyValue" };
-    const headers = headerRowsToRecord(editor.headerRows);
-    const hasHeaders = Object.keys(headers).length > 0;
+    const native = nativeHeaderFields(provider, values);
+    if ("errorKey" in native) return native;
     let config: Record<string, unknown>;
     if (provider === "codex") {
-      config = { url, ...(hasHeaders ? { http_headers: headers } : {}) };
+      config = { url, ...native.fields };
     } else if (provider === "opencode") {
-      config = { type: "remote", url, ...(hasHeaders ? { headers } : {}) };
+      config = { type: "remote", url, ...native.fields };
     } else {
-      config = { type: "http", url, ...(hasHeaders ? { headers } : {}) };
+      config = { type: "http", url, ...native.fields };
     }
     return { configJson: JSON.stringify(config, null, 2) };
   }
 
-  const env = parseKeyValueLines(editor.envText, "=");
-  if (env === null) return { errorKey: "invalidKeyValue" };
-  const hasEnv = Object.keys(env).length > 0;
+  const nativeEnv = nativeEnvFields(provider, values);
+  if ("errorKey" in nativeEnv) return nativeEnv;
 
   let commandParts: string[];
   if (editor.formType === "npx") {
@@ -385,10 +388,10 @@ function assembleConfig(
 
   let config: Record<string, unknown>;
   if (provider === "opencode") {
-    config = { type: "local", command: commandParts, ...(hasEnv ? { environment: env } : {}) };
+    config = { type: "local", command: commandParts, ...nativeEnv.fields };
   } else {
     const [command, ...args] = commandParts;
-    config = { command, ...(args.length > 0 ? { args } : {}), ...(hasEnv ? { env } : {}) };
+    config = { command, ...(args.length > 0 ? { args } : {}), ...nativeEnv.fields };
   }
   return { configJson: JSON.stringify(config, null, 2) };
 }
@@ -613,7 +616,7 @@ function McpProviderPanel({
 
   const showCodexTrustBanner = group.scope.kind === "project" && activeProvider === "codex" && !group.codexTrusted;
 
-  const errorKeyToMessage = (errorKey: string): string => {
+  const errorKeyToMessage = (errorKey: FieldErrorKey | AssembleErrorKey): string => {
     switch (errorKey) {
       case "urlRequired":
         return t("mcp.editor.errorUrlRequired");
@@ -621,8 +624,18 @@ function McpProviderPanel({
         return t("mcp.editor.errorPackageRequired");
       case "commandRequired":
         return t("mcp.editor.errorCommandRequired");
-      case "invalidKeyValue":
-        return t("mcp.editor.errorInvalidKeyValue");
+      case "fieldKeyRequired":
+        return t("mcp.editor.errorFieldKeyRequired");
+      case "fieldKeyDuplicate":
+        return t("mcp.editor.errorFieldKeyDuplicate");
+      case "secretValueRequired":
+        return t("mcp.editor.errorSecretValueRequired");
+      case "referenceUnsupported":
+        return t("mcp.editor.errorReferenceUnsupported");
+      case "secretNameInvalid":
+        return t("mcp.editor.errorSecretNameInvalid");
+      case "secretNameDuplicate":
+        return t("mcp.editor.errorSecretNameDuplicate");
       default:
         return t("mcp.editor.errorInvalidJson");
     }
@@ -643,7 +656,12 @@ function McpProviderPanel({
       setEditor({ ...editor, error: t("mcp.editor.errorDuplicateName") });
       return;
     }
-    const assembled = assembleConfig(editor, editorProvider);
+    const plan = planFields(editorFields(editor), trimmedName, editorProvider, editor.formType === "http");
+    if ("errorKey" in plan) {
+      setEditor({ ...editor, error: errorKeyToMessage(plan.errorKey) });
+      return;
+    }
+    const assembled = assembleConfig(editor, editorProvider, plan.values);
     if ("errorKey" in assembled) {
       setEditor({ ...editor, error: errorKeyToMessage(assembled.errorKey) });
       return;
@@ -651,7 +669,7 @@ function McpProviderPanel({
 
     setBusy(true);
     try {
-      await group.onUpsert(editorProvider, trimmedName, editor.originalName, assembled.configJson);
+      await group.onUpsert(editorProvider, trimmedName, editor.originalName, assembled.configJson, plan.secretFiles);
       setEditor(null);
       // 切到目標平台分頁，讓使用者立即看到新增結果。
       onActiveProviderChange(editorProvider);
@@ -687,27 +705,49 @@ function McpProviderPanel({
     setTestResult(null);
   };
 
-  const updateHeaderRow = (index: number, patch: Partial<HeaderRow>) => {
+  /** 單純切換顯示/隱藏不算資料變更，不應清除錯誤訊息或既有測試連線結果。 */
+  const updateAuthField = (patch: Partial<McpField>) => {
+    if (!editor) return;
+    const authField = { ...editor.authField, ...patch };
+    if ("revealed" in patch) setEditor({ ...editor, authField });
+    else updateEditor({ authField });
+  };
+
+  const updateRows = (rowsKey: "headerRows" | "envRows", rows: McpField[]) => {
+    if (!editor) return;
+    const previous = editor[rowsKey];
+    const onlyRevealed = rows.length === previous.length
+      && rows.every((row, index) => row === previous[index] || row.revealed !== previous[index].revealed);
+    if (onlyRevealed) setEditor({ ...editor, [rowsKey]: rows });
+    else updateEditor({ [rowsKey]: rows });
+  };
+
+  const adaptRows = (source: Pick<EditorState, "authField" | "headerRows" | "envRows">, provider: string) => ({
+    authField: adaptField(source.authField, provider, true),
+    headerRows: source.headerRows.map((row) => adaptField(row, provider, true)),
+    envRows: source.envRows.map((row) => adaptField(row, provider, false)),
+  });
+
+  /** 新設定的 token 預設移出設定檔；各驗證方式的 header 名稱不同，切換時重設。 */
+  const changeAuthType = (authType: McpAuthType) => {
+    if (!editor) return;
     updateEditor({
-      headerRows: (editor?.headerRows ?? []).map((row, i) => (i === index ? { ...row, ...patch } : row)),
+      authType,
+      authField: {
+        ...editor.authField,
+        key: authType === "apiKey" ? "X-API-Key" : "Authorization", // secret-scan: allow
+        ...(editor.authType === "none" ? { storage: fieldStorages(editorProvider, true)[0] } : {}),
+      },
     });
   };
 
-  /** 純粹切換該列 header 的顯示/隱藏；不算資料變更，不應清除錯誤訊息或既有測試連線結果。 */
-  const toggleHeaderRowRevealed = (index: number) => {
-    setEditor((current) =>
-      current
-        ? { ...current, headerRows: current.headerRows.map((row, i) => (i === index ? { ...row, revealed: !row.revealed } : row)) }
-        : current,
-    );
-  };
-
-  const addHeaderRow = () => {
-    updateEditor({ headerRows: [...(editor?.headerRows ?? []), emptyHeaderRow()] });
-  };
-
-  const removeHeaderRow = (index: number) => {
-    updateEditor({ headerRows: (editor?.headerRows ?? []).filter((_, i) => i !== index) });
+  const authPart = {
+    provider: editorProvider,
+    isHttp: true,
+    serverName: editor?.name.trim() ?? "",
+    field: editor?.authField ?? emptyField(),
+    name: editor?.authType === "apiKey" ? "API Key" : "Token",
+    onChange: updateAuthField,
   };
 
   /** 將自訂 JSON 欄位貼上的原生設定自動解析回結構化表單；無法辨識時提示錯誤並停留於自訂模式。
@@ -715,7 +755,7 @@ function McpProviderPanel({
    *  並在名稱欄位尚為空白時，帶入解出的 server 名稱。 */
   const handleAutoDetect = () => {
     if (!editor) return;
-    const { detectedName, parseErrorKind, unsupportedFieldNames, ...parsed } = parseConfigJson(editor.customJson);
+    const { detectedName, parseErrorKind, unsupportedFieldNames, ...parsed } = parseConfigJson(editor.customJson, editorProvider);
     if (parsed.formType === "custom") {
       const error =
         parseErrorKind === "multipleServers"
@@ -729,6 +769,7 @@ function McpProviderPanel({
     setEditor({
       ...editor,
       ...parsed,
+      ...adaptRows(parsed, editorProvider),
       name: editor.name.trim() ? editor.name : (detectedName ?? editor.name),
       error: null,
     });
@@ -748,20 +789,34 @@ function McpProviderPanel({
       setCopyError(t("mcp.editor.errorDuplicateName"));
       return;
     }
-    const sourceEditor = editorFromEntry(copySource);
+    const sourceEditor = editorFromEntry(copySource, activeProvider);
     if (sourceEditor.formType === "custom") {
       setCopyError(t("mcp.copy.errorUnsupportedFormat"));
       return;
     }
-    const assembled = assembleConfig(sourceEditor, copyTargetProvider);
+    // `${VAR}` 在 codex 與 opencode 只是一般文字，需先轉為共通引用，再由組裝步驟換成目標平台的寫法。
+    const convertsDollar = usesDollarReferences(activeProvider) && !usesDollarReferences(copyTargetProvider);
+    const fields = editorFields(sourceEditor)
+      .map((field) => (convertsDollar ? { ...field, value: fromDollarReferences(field.value) } : field));
+    const plan = planFields(fields, trimmedName, copyTargetProvider, sourceEditor.formType === "http");
+    if ("errorKey" in plan) {
+      setCopyError(errorKeyToMessage(plan.errorKey));
+      return;
+    }
+    const assembled = assembleConfig(sourceEditor, copyTargetProvider, plan.values);
     if ("errorKey" in assembled) {
       setCopyError(errorKeyToMessage(assembled.errorKey));
+      return;
+    }
+    // 仍有殘留代表無法轉換，例如 `${VAR:-default}` 或位於 URL、參數中的引用。
+    if (convertsDollar && assembled.configJson.includes("${")) {
+      setCopyError(t("mcp.editor.errorReferenceUnsupported"));
       return;
     }
 
     setBusy(true);
     try {
-      await group.onUpsert(copyTargetProvider, trimmedName, null, assembled.configJson);
+      await group.onUpsert(copyTargetProvider, trimmedName, null, assembled.configJson, {});
       setCopySource(null);
     } catch (error) {
       setCopyError(error instanceof Error ? error.message : String(error));
@@ -777,12 +832,26 @@ function McpProviderPanel({
       setEditor({ ...editor, error: t("mcp.editor.errorUrlRequired") });
       return;
     }
-    const hasBlankKeyWithValue = editor.headerRows.some((row) => !row.key.trim() && row.value.trim());
-    if (hasBlankKeyWithValue) {
-      setEditor({ ...editor, error: t("mcp.editor.errorInvalidKeyValue") });
+    // 已輸入的 token 直接送出測試，不需先儲存；未輸入者由後端讀取既有檔案。
+    const plan = planFields(
+      editorFields(editor).map((field) => (field.storage === "file" && field.value.trim() ? { ...field, storage: "config" as const } : field)),
+      editor.name.trim(),
+      editorProvider,
+      true,
+    );
+    if ("errorKey" in plan) {
+      setEditor({ ...editor, error: errorKeyToMessage(plan.errorKey) });
       return;
     }
-    const headers = headerRowsToRecord(editor.headerRows);
+    const headers = plan.values;
+    if (Object.values(headers).some((value) => value.includes("{env:") || value.includes("${"))) {
+      setEditor({ ...editor, error: t("mcp.editor.errorTestEnvUnsupported") });
+      return;
+    }
+    if ("errorKey" in nativeHeaderFields(editorProvider, headers)) {
+      setEditor({ ...editor, error: t("mcp.editor.errorReferenceUnsupported") });
+      return;
+    }
 
     setTesting(true);
     setTestResult(null);
@@ -855,7 +924,7 @@ function McpProviderPanel({
                   <tr
                     key={entry.name}
                     className={entry.editable && !busy ? "mcp-row-clickable" : undefined}
-                    onClick={entry.editable && !busy ? () => setEditor(editorFromEntry(entry)) : undefined}
+                    onClick={entry.editable && !busy ? () => setEditor(editorFromEntry(entry, activeProvider)) : undefined}
                   >
                     <td>{entry.name}</td>
                     <td>
@@ -900,7 +969,7 @@ function McpProviderPanel({
                           label={t("mcp.action.edit")}
                           className="agents-icon-button"
                           disabled={busy || !entry.editable}
-                          onClick={() => setEditor(editorFromEntry(entry))}
+                          onClick={() => setEditor(editorFromEntry(entry, activeProvider))}
                         >
                           <EditNotesIcon size={15} />
                         </IconButton>
@@ -936,21 +1005,38 @@ function McpProviderPanel({
           <article className="dialog-card dialog-card--solid mcp-editor-dialog">
             <h3>{editor.originalName ? t("mcp.editor.editTitle") : t("mcp.editor.addTitle")}</h3>
             <div className="mcp-editor-fields">
-              {editor.originalName ? null : (
+              <div className={editor.originalName ? undefined : "mcp-editor-columns"}>
+                {editor.originalName ? null : (
+                  <label className="field-group">
+                    <span>{t("mcp.editor.providerLabel")}</span>
+                    <Select
+                      value={editorProvider}
+                      onChange={(event) => {
+                        const targetProvider = event.currentTarget.value;
+                        updateEditor({ targetProvider, ...adaptRows(editor, targetProvider) });
+                      }}
+                    >
+                      {addTargetOptions.map((provider) => (
+                        <option key={provider.providerId} value={provider.providerId}>
+                          {t(`mcp.provider.${provider.providerId}` as never)}
+                        </option>
+                      ))}
+                    </Select>
+                  </label>
+                )}
                 <label className="field-group">
-                  <span>{t("mcp.editor.providerLabel")}</span>
+                  <span>{t("mcp.editor.typeLabel")}</span>
                   <Select
-                    value={editorProvider}
-                    onChange={(event) => updateEditor({ targetProvider: event.currentTarget.value })}
+                    value={editor.formType}
+                    onChange={(event) => updateEditor({ formType: event.currentTarget.value as McpServerFormType })}
                   >
-                    {addTargetOptions.map((provider) => (
-                      <option key={provider.providerId} value={provider.providerId}>
-                        {t(`mcp.provider.${provider.providerId}` as never)}
-                      </option>
-                    ))}
+                    <option value="http">{t("mcp.editor.type.http")}</option>
+                    <option value="npx">{t("mcp.editor.type.npx")}</option>
+                    <option value="binary">{t("mcp.editor.type.binary")}</option>
+                    <option value="custom">{t("mcp.editor.type.custom")}</option>
                   </Select>
                 </label>
-              )}
+              </div>
               <label className="field-group">
                 <span>{t("mcp.editor.nameLabel")}</span>
                 <input
@@ -958,18 +1044,6 @@ function McpProviderPanel({
                   value={editor.name}
                   onChange={(event) => updateEditor({ name: event.currentTarget.value })}
                 />
-              </label>
-              <label className="field-group">
-                <span>{t("mcp.editor.typeLabel")}</span>
-                <Select
-                  value={editor.formType}
-                  onChange={(event) => updateEditor({ formType: event.currentTarget.value as McpServerFormType })}
-                >
-                  <option value="http">{t("mcp.editor.type.http")}</option>
-                  <option value="npx">{t("mcp.editor.type.npx")}</option>
-                  <option value="binary">{t("mcp.editor.type.binary")}</option>
-                  <option value="custom">{t("mcp.editor.type.custom")}</option>
-                </Select>
               </label>
 
               {editor.formType === "http" ? (
@@ -983,54 +1057,63 @@ function McpProviderPanel({
                       onChange={(event) => updateEditor({ url: event.currentTarget.value })}
                     />
                   </label>
-                  <div className="field-group">
-                    <span className="mcp-editor-config-label-row">
-                      {t("mcp.editor.headersLabel")}
-                      <IconButton label={t("mcp.editor.addHeader")} className="ui-icon-button" onClick={addHeaderRow}>
-                        <AddIcon size={15} />
-                      </IconButton>
-                    </span>
-                    {editor.headerRows.length === 0 ? (
-                      <span className="mcp-editor-headers-empty">{t("mcp.editor.headersEmpty")}</span>
-                    ) : (
-                      <div className="mcp-editor-header-rows">
-                        {editor.headerRows.map((row, index) => (
-                          // eslint-disable-next-line react/no-array-index-key
-                          <div key={index} className="mcp-editor-header-row">
-                            <input
-                              type="text"
-                              className="mcp-editor-header-key"
-                              value={row.key}
-                              placeholder={t("mcp.editor.headerKeyPlaceholder")}
-                              onChange={(event) => updateHeaderRow(index, { key: event.currentTarget.value })}
-                            />
-                            <input
-                              type={row.revealed ? "text" : "password"}
-                              className="mcp-editor-header-value"
-                              value={row.value}
-                              placeholder={t("mcp.editor.headerValuePlaceholder")}
-                              onChange={(event) => updateHeaderRow(index, { value: event.currentTarget.value })}
-                            />
-                            <IconButton
-                              label={row.revealed ? t("mcp.editor.hideHeaderValue") : t("mcp.editor.showHeaderValue")}
-                              className="ui-icon-button"
-                              onClick={() => toggleHeaderRowRevealed(index)}
-                            >
-                              {row.revealed ? <EyeOffIcon size={15} /> : <EyeIcon size={15} />}
-                            </IconButton>
-                            <IconButton
-                              label={t("mcp.editor.removeHeader")}
-                              className="ui-icon-button"
-                              danger
-                              onClick={() => removeHeaderRow(index)}
-                            >
-                              <DeleteIcon size={15} />
-                            </IconButton>
-                          </div>
-                        ))}
+                  <div className="mcp-auth-section">
+                    <div className="mcp-editor-columns">
+                      <div className="field-group">
+                        <span>{t("mcp.auth.label")}</span>
+                        <Select
+                          value={editor.authType}
+                          aria-label={t("mcp.auth.label")}
+                          onChange={(event) => changeAuthType(event.currentTarget.value as McpAuthType)}
+                        >
+                          <option value="none">{t("mcp.auth.none")}</option>
+                          <option value="bearer">{t("mcp.auth.bearer")}</option>
+                          <option value="apiKey">{t("mcp.auth.apiKey")}</option>
+                        </Select>
                       </div>
-                    )}
+                      {editor.authType !== "none" ? (
+                        <>
+                          <div className="field-group">
+                            <span>{t("mcp.field.storageLabel")}</span>
+                            <McpStorageSelect {...authPart} />
+                          </div>
+                          {editor.authType === "apiKey" ? (
+                            <label className="field-group">
+                              <span>{t("mcp.auth.headerName")}</span>
+                              <input
+                                type="text"
+                                value={editor.authField.key}
+                                onChange={(event) => updateAuthField({ key: event.currentTarget.value })}
+                              />
+                            </label>
+                          ) : null}
+                          <div className={`field-group${editor.authType === "bearer" ? " mcp-editor-columns-wide" : ""}`}>
+                            <span>{editor.authField.storage === "env" ? t("mcp.field.envName") : authPart.name}</span>
+                            <McpValueInput {...authPart} placeholder={t("mcp.auth.tokenPlaceholder")} />
+                          </div>
+                          {editor.authField.storage === "file" ? (
+                            <div className="field-group mcp-editor-columns-wide">
+                              <span>{t("mcp.field.fileName")}</span>
+                              <McpFileNameInput {...authPart} />
+                            </div>
+                          ) : null}
+                        </>
+                      ) : null}
+                    </div>
+                    <span className="mcp-field-hint">
+                      {t(editor.authType === "none" ? "mcp.auth.noneHint" : `mcp.field.hint.${editor.authField.storage}`)}
+                    </span>
                   </div>
+                  <McpFieldRows
+                    label={t("mcp.editor.headersLabel")}
+                    addLabel={t("mcp.editor.addHeader")}
+                    keyPlaceholder={t("mcp.editor.headerKeyPlaceholder")}
+                    provider={editorProvider}
+                    isHttp
+                    serverName={editor.name.trim()}
+                    fields={editor.headerRows}
+                    onChange={(rows) => updateRows("headerRows", rows)}
+                  />
                 </>
               ) : null}
 
@@ -1081,15 +1164,19 @@ function McpProviderPanel({
               ) : null}
 
               {editor.formType === "npx" || editor.formType === "binary" ? (
-                <label className="field-group">
-                  <span>{t("mcp.editor.envLabel")}</span>
-                  <textarea
-                    className="mcp-editor-kv-textarea"
-                    value={editor.envText}
-                    placeholder={t("mcp.editor.envPlaceholder")}
-                    onChange={(event) => updateEditor({ envText: event.currentTarget.value })}
-                  />
-                </label>
+                <McpFieldRows
+                  label={t("mcp.editor.envLabel")}
+                  addLabel={t("mcp.editor.addEnv")}
+                  keyPlaceholder="API_KEY"
+                  hint={editor.envRows.some((row) => row.storage === "env")
+                    ? t("mcp.field.hint.env")
+                    : editor.envRows.length > 0 ? t("mcp.editor.envPasteHint") : undefined}
+                  provider={editorProvider}
+                  isHttp={false}
+                  serverName={editor.name.trim()}
+                  fields={editor.envRows}
+                  onChange={(rows) => updateRows("envRows", rows)}
+                />
               ) : null}
 
               {editor.formType === "custom" ? (

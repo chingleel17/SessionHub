@@ -7511,8 +7511,8 @@ html.embedded-quota-view .quota-overlay-no-drag {
 }
 
 .mcp-editor-dialog {
-  width: min(560px, 100%);
-  max-height: min(80vh, 720px);
+  width: min(640px, 100%);
+  max-height: min(90vh, 860px);
   overflow-y: auto;
 }
 
@@ -7547,28 +7547,70 @@ html.embedded-quota-view .quota-overlay-no-drag {
   font-size: 12.5px;
 }
 
-.mcp-editor-headers-empty {
-  font-size: 12.5px;
-  color: var(--color-text-secondary);
-}
-
-.mcp-editor-header-rows {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.mcp-editor-header-row {
+.mcp-auth-section {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto auto;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-xl);
+}
+
+.mcp-editor-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.mcp-editor-columns-wide {
+  grid-column: 1 / -1;
+}
+
+.mcp-field-row {
+  display: grid;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 5fr) minmax(0, 4fr) auto;
   align-items: center;
   gap: 6px;
 }
 
-.mcp-editor-header-key,
-.mcp-editor-header-value {
+.mcp-field-row .mcp-field-file {
+  grid-column: 2 / 4;
+}
+
+.mcp-field-value,
+.mcp-field-file {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mcp-field-key,
+.mcp-field-value input,
+.mcp-field-file input {
+  width: 100%;
   min-width: 0;
   font-family: var(--font-mono, monospace);
+  font-size: 12.5px;
+}
+
+.mcp-field-value--revealable input {
+  padding-right: 40px;
+}
+
+.mcp-field-value .ui-icon-button {
+  position: absolute;
+  right: 6px;
+}
+
+/* WebView2 會在剛輸入的密碼欄位內建顯示按鈕，與自訂的顯示/隱藏按鈕重複 */
+.mcp-field-value input::-ms-reveal {
+  display: none;
+}
+
+.mcp-field-file > span,
+.mcp-field-hint {
+  color: var(--color-text-secondary);
   font-size: 12.5px;
 }
 

@@ -1,6 +1,10 @@
 # mcp-config-management
 
-## ADDED Requirements
+## Purpose
+
+定義 SessionHub 如何管理 Claude、Codex、Copilot 與 OpenCode 的 MCP server 設定，包括新增、編輯、啟用、刪除、跨平台複製、連線測試，以及將 token 移出設定檔。
+
+## Requirements
 
 ### Requirement: MCP 設定範圍（scope）
 
@@ -127,7 +131,7 @@ opencode v1/v2：系統 SHALL 同時讀取 `mcp.<name>`（v1 配置）與 `mcp.s
 
 系統 SHALL 支援在任一平台新增與編輯 MCP server。新增 dialog SHALL 提供「平台」下拉選單（列出已啟用平台、預設為目前分頁），儲存成功後 SHALL 切換至該平台分頁；編輯既有項目時 SHALL NOT 提供平台選單。編輯 dialog SHALL 使用不透明樣式呈現（見 ui-primitives 的 `dialog-card--solid`），並提供名稱欄位與「類型」下拉選單（採用共用 Select 元件），依所選類型顯示對應欄位（見 design D12）：
 
-- **HTTP/SSE**：URL（必填）與 Headers（選填，結構化 key-value 列表，見下方 Headers 遮蔽需求）
+- **HTTP/SSE**：URL（必填）、驗證方式與額外 Headers（選填，結構化 key-value 列表，見下方驗證方式與 Headers 遮蔽需求）
 - **npx 套件**：套件名稱（必填）、額外參數（選填）、環境變數（選填 key-value 清單）
 - **本機執行檔**：執行檔路徑（必填）、參數（選填）、環境變數（選填 key-value 清單）
 - **自訂 JSON**：完整 JSON 編輯區（設定值原樣寫入），提供「自動解析」操作（見下方需求）
@@ -168,7 +172,7 @@ opencode v1/v2：系統 SHALL 同時讀取 `mcp.<name>`（v1 配置）與 `mcp.s
 
 ### Requirement: HTTP Headers 顯示遮蔽
 
-HTTP/SSE 類型的 Headers 欄位 SHALL 以結構化 key-value 列表呈現，支援新增、刪除單一列。每列的值輸入框 SHALL 預設以密碼欄位（`type="password"`）遮蔽內容，並提供逐列的顯示/隱藏切換（眼睛圖示）。此遮蔽僅為畫面顯示層級，避免螢幕共享或側錄時外洩憑證；系統 SHALL NOT 對寫入設定檔的內容做任何加密處理，值仍以明文寫入 provider 設定檔（MCP 協定本身即以明文儲存 header 值，此為既有限制而非本需求引入的行為）。
+HTTP/SSE 類型的 Headers 欄位 SHALL 以結構化 key-value 列表呈現，支援新增、刪除單一列。每列的值輸入框 SHALL 預設以密碼欄位（`type="password"`）遮蔽內容，並提供逐列的顯示/隱藏切換（眼睛圖示）。此遮蔽僅為畫面顯示層級，避免螢幕共享或側錄時外洩憑證；系統 SHALL NOT 對寫入設定檔的內容做任何加密處理，值仍以明文寫入 provider 設定檔；使用者可為每列選擇其他存放位置（見「機密值的存放位置」需求）。
 
 儲存前，若任一列的值非空但名稱（key）為空白，MUST 阻止儲存並提示錯誤；名稱與值皆為空白的列 SHALL 於組裝設定時忽略、不寫入。切換某列的顯示/隱藏狀態 SHALL NOT 清除當前的測試連線結果或表單錯誤訊息（純顯示操作，非資料變更）。
 
@@ -186,6 +190,77 @@ HTTP/SSE 類型的 Headers 欄位 SHALL 以結構化 key-value 列表呈現，�
 
 - **WHEN** 使用者填入某列的值但未填名稱，並嘗試儲存
 - **THEN** 儲存被阻止並顯示錯誤，提示名稱不可為空白
+
+### Requirement: HTTP 驗證方式
+
+HTTP/SSE 類型的編輯表單 SHALL 以獨立區塊提供驗證方式：無／OAuth（預設）、Bearer Token、API Key。選擇 Bearer Token 時 SHALL 只要求輸入 token，由系統寫入 `Authorization: Bearer <token>`，輸入值已含 `Bearer ` 前綴時 MUST NOT 重複；選擇 API Key 時 SHALL 可自訂 header 名稱（預設 `X-API-Key`）。已選擇驗證方式但未輸入 token 時 MUST 阻止儲存。
+
+編輯既有項目時 SHALL 從 headers 還原驗證方式：`Authorization: Bearer` 為 Bearer Token；否則第一個名稱含 auth、token、secret 或 key 的 header 為 API Key；其餘列為額外 Headers。驗證 header 與額外 Headers 同名時 MUST 阻止儲存並提示。
+
+#### Scenario: 還原 Bearer 驗證
+
+- **WHEN** 使用者編輯 headers 為 `Authorization: Bearer abc` 與 `X-Region: tw` 的 server
+- **THEN** 驗證方式為 Bearer Token，token 為遮蔽的 `abc`，額外 Headers 僅有 `X-Region`
+
+### Requirement: 機密值的存放位置
+
+驗證 token、每個額外 header 與每個環境變數 SHALL 各自提供存放位置：獨立檔案、環境變數、設定檔（明文），僅列出平台支援的選項。新設定的驗證 token SHALL 預設使用平台支援的第一個引用方式，其餘欄位預設為設定檔。切換平台後，原存放位置不受支援時 SHALL 改用該平台支援的引用方式，MUST NOT 改為明文。
+
+選擇環境變數時，值輸入框 SHALL 改為輸入變數名稱；系統 SHALL 只寫入變數名稱，MUST NOT 保存輸入值或修改系統環境變數，並 SHALL 於介面說明需由使用者自行設定。選擇獨立檔案時，系統 SHALL 將值以明文寫入 `~/.secrets/<檔名>`（僅含 token）並於介面說明；只填檔名而未輸入值時 SHALL 沿用既有檔案。
+
+檔名或變數名可自訂，留空時以 server 名稱與欄位名稱產生。檔名 MUST 僅含英數字、`.`、`_`、`-` 且不以 `.` 開頭。同名檔案已存在且內容不同時 MUST 拒絕覆寫；設定檔寫入失敗時 MUST 移除本次新建的 secret 檔。
+
+#### Scenario: opencode 新增時將 token 存成檔案
+
+- **WHEN** 使用者於 opencode 新增名為 `srv` 的 server，選擇 Bearer Token 並輸入 `abc` 後儲存
+- **THEN** `~/.secrets/srv-authorization` 內容為 `abc`，設定檔中的值為 `Bearer {file:~/.secrets/srv-authorization}`
+
+#### Scenario: copilot 使用環境變數
+
+- **WHEN** 使用者於 copilot 新增名為 `srv` 的 server，選擇 Bearer Token 並以預設的環境變數方式儲存
+- **THEN** 設定檔中的值為 `Bearer ${SRV_AUTHORIZATION}`，不建立 secret 檔，也不修改系統環境變數
+
+#### Scenario: 同名檔案內容不同
+
+- **WHEN** 目標 secret 檔已存在且內容與輸入值不同
+- **THEN** 儲存失敗並顯示錯誤，既有 secret 檔與設定檔皆不變
+
+#### Scenario: 貼上多行環境變數
+
+- **WHEN** 使用者在環境變數的名稱欄貼上多行 `名稱=值`
+- **THEN** 每行各自成為一列
+
+### Requirement: 各平台的引用寫法
+
+系統 SHALL 依平台將引用寫成以下格式；`Bearer`、`Basic`、`Token` 前綴 SHALL 保留於設定檔（codex 的 `env_vars` 除外）。
+
+| 平台 | HTTP/SSE header | npx／本機執行檔環境變數 |
+|---|---|---|
+| opencode | `{file:~/.secrets/<檔名>}` 或 `{env:VAR}` | `{file:~/.secrets/<檔名>}` 或 `{env:VAR}` |
+| claude | `headersHelper` 指令讀取 `~/.secrets/<檔名>`，或 `${VAR}` | `${VAR}` |
+| codex | `http_headers_helper` 指令讀取 `~/.secrets/<檔名>` | `env_vars`（僅能轉送同名變數） |
+| copilot | `${VAR}` | `${VAR}` |
+
+#### Scenario: 複製到 claude 或 codex
+
+- **WHEN** 使用者將 token 存於 `~/.secrets/srv-authorization` 的 opencode server 複製到 claude 或 codex
+- **THEN** 目標設定以 helper 指令讀取同一個 `~/.secrets/srv-authorization`，不含 token
+
+### Requirement: 引用的轉換與還原
+
+helper 指令 SHALL 使用 `node`，使同一份設定可跨作業系統使用。編輯由系統產生的 helper 指令時 SHALL 還原為 `{file:}` 形式的 header；無法辨識的 helper 指令 SHALL 以自訂 JSON 原樣保留。
+
+複製到其他平台時 SHALL 將引用轉換為目標平台的寫法，無法表達時 MUST 阻止並提示。連線測試 SHALL 先展開 `~/` 開頭或絕對路徑的 `{file:}` 引用再送出請求；含環境變數引用時 SHALL 提示無法在此測試。
+
+#### Scenario: 還原 helper 指令
+
+- **WHEN** 使用者編輯由系統產生 `headersHelper` 的 claude server
+- **THEN** 驗證 token 的存放位置為獨立檔案，並帶入原本的檔名
+
+#### Scenario: 目標平台無法表達引用
+
+- **WHEN** 使用者將 header 含 `{file:}` 引用的 server 複製到 copilot
+- **THEN** 複製被阻止並顯示錯誤
 
 ### Requirement: 自訂 JSON 自動解析
 
@@ -206,7 +281,7 @@ HTTP/SSE 類型的 Headers 欄位 SHALL 以結構化 key-value 列表呈現，�
 #### Scenario: 解析單一 server 設定
 
 - **WHEN** 使用者於自訂 JSON 貼上 `{"type": "remote", "url": "https://x/mcp", "headers": {"Authorization": "Bearer x"}}` 並點擊自動解析
-- **THEN** 表單切換為 HTTP/SSE 類型，URL 帶入該值，Headers 列表帶入一列 `Authorization`（值為遮蔽狀態）
+- **THEN** 表單切換為 HTTP/SSE 類型，URL 帶入該值，驗證方式為 Bearer Token（token 為遮蔽狀態）
 
 #### Scenario: 解析整份設定檔（含其他同層鍵）
 
@@ -369,7 +444,7 @@ HTTP/SSE 類型的編輯表單 SHALL 提供「測試連線」操作，位於對�
 後端 SHALL 提供八個 Tauri commands。除 `check_codex_project_trust` 與 `test_mcp_http_server` 外皆帶 `scope` 參數（`{ kind: "global" }` 或 `{ kind: "project", projectCwd }`）；全部回傳 `Result<T, String>` 並以 `spawn_blocking` 執行：
 
 - `list_mcp_configs(scope) -> Vec<McpProviderConfig>`：回傳四個平台的 `{ providerId, configPath, configExists, servers: [{ name, enabled, configJson }], error? }`
-- `upsert_mcp_server(scope, provider, name, originalName?, configJson)`
+- `upsert_mcp_server(scope, provider, name, originalName?, configJson, secretFiles)`：`secretFiles` 為 `~/.secrets` 下的檔名與內容對映，無 secret 檔時為空物件
 - `delete_mcp_server(scope, provider, name)`
 - `set_mcp_server_enabled(scope, provider, name, enabled)`
 - `ensure_mcp_config_file(scope, provider) -> { path, created }`：設定檔不存在時建立空設定檔，回傳路徑與是否新建；供「外部開啟」使用
