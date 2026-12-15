@@ -1,6 +1,10 @@
 # mcp-config-management
 
-## ADDED Requirements
+## Purpose
+
+定義 SessionHub 如何管理 Claude、Codex、Copilot 與 OpenCode 的 MCP server 設定，包括新增、編輯、啟用、刪除、跨平台複製、連線測試，以及將 token 移出設定檔。
+
+## Requirements
 
 ### Requirement: MCP 設定範圍（scope）
 
@@ -200,35 +204,16 @@ HTTP/SSE 類型的編輯表單 SHALL 以獨立區塊提供驗證方式：無／O
 
 ### Requirement: 機密值的存放位置
 
-驗證 token、每個額外 header 與每個環境變數 SHALL 各自提供存放位置：獨立檔案、環境變數、設定檔（明文），僅列出平台支援的選項。新設定的驗證 token SHALL 預設使用平台支援的第一個引用方式，其餘欄位預設為設定檔。切換平台後，原存放位置不受支援時 SHALL 改用該平台支援的引用方式，MUST NOT 改為明文。選擇環境變數時，值輸入框 SHALL 改為輸入變數名稱。選擇獨立檔案且只填檔名時 SHALL 沿用既有檔案。`Bearer`、`Basic`、`Token` 前綴 SHALL 保留於設定檔（codex 的 `env_vars` 除外）。名稱可自訂，留空時以 server 名稱與欄位名稱產生。各平台的寫法如下：
+驗證 token、每個額外 header 與每個環境變數 SHALL 各自提供存放位置：獨立檔案、環境變數、設定檔（明文），僅列出平台支援的選項。新設定的驗證 token SHALL 預設使用平台支援的第一個引用方式，其餘欄位預設為設定檔。切換平台後，原存放位置不受支援時 SHALL 改用該平台支援的引用方式，MUST NOT 改為明文。
 
-| 平台 | HTTP/SSE header | npx／本機執行檔環境變數 |
-|---|---|---|
-| opencode | `{file:~/.secrets/<檔名>}` 或 `{env:VAR}` | `{file:~/.secrets/<檔名>}` 或 `{env:VAR}` |
-| claude | `headersHelper` 指令讀取 `~/.secrets/<檔名>`，或 `${VAR}` | `${VAR}` |
-| codex | `http_headers_helper` 指令讀取 `~/.secrets/<檔名>` | `env_vars`（僅能轉送同名變數） |
-| copilot | `${VAR}` | `${VAR}` |
+選擇環境變數時，值輸入框 SHALL 改為輸入變數名稱；系統 SHALL 只寫入變數名稱，MUST NOT 保存輸入值或修改系統環境變數，並 SHALL 於介面說明需由使用者自行設定。選擇獨立檔案時，系統 SHALL 將值以明文寫入 `~/.secrets/<檔名>`（僅含 token）並於介面說明；只填檔名而未輸入值時 SHALL 沿用既有檔案。
 
-以檔案存放時，系統 SHALL 將值寫入 `~/.secrets/<檔名>`，各平台共用相同的檔案格式（僅含 token）。以環境變數存放時，系統 SHALL 只寫入變數名稱，MUST NOT 保存輸入值或修改系統環境變數，並 SHALL 於介面說明需由使用者自行設定。secret 檔內容為明文，系統 SHALL 於介面說明。
-
-檔名 MUST 僅含英數字、`.`、`_`、`-` 且不以 `.` 開頭。同名檔案已存在且內容不同時 MUST 拒絕覆寫；設定檔寫入失敗時 MUST 移除本次新建的 secret 檔。
-
-helper 指令 SHALL 使用 `node`，使同一份設定可跨作業系統使用。編輯由系統產生的 helper 指令時 SHALL 還原為 `{file:}` 形式的 header；無法辨識的 helper 指令 SHALL 以自訂 JSON 原樣保留。複製到其他平台時 SHALL 將引用轉換為目標平台的寫法；無法表達時 MUST 阻止並提示。連線測試 SHALL 先展開 `~/` 開頭或絕對路徑的 `{file:}` 引用再送出請求；含環境變數引用時 SHALL 提示無法在此測試。
+檔名或變數名可自訂，留空時以 server 名稱與欄位名稱產生。檔名 MUST 僅含英數字、`.`、`_`、`-` 且不以 `.` 開頭。同名檔案已存在且內容不同時 MUST 拒絕覆寫；設定檔寫入失敗時 MUST 移除本次新建的 secret 檔。
 
 #### Scenario: opencode 新增時將 token 存成檔案
 
 - **WHEN** 使用者於 opencode 新增名為 `srv` 的 server，選擇 Bearer Token 並輸入 `abc` 後儲存
 - **THEN** `~/.secrets/srv-authorization` 內容為 `abc`，設定檔中的值為 `Bearer {file:~/.secrets/srv-authorization}`
-
-#### Scenario: 貼上多行環境變數
-
-- **WHEN** 使用者在環境變數的名稱欄貼上多行 `名稱=值`
-- **THEN** 每行各自成為一列
-
-#### Scenario: 複製到 claude 或 codex
-
-- **WHEN** 使用者將上述 server 複製到 claude 或 codex
-- **THEN** 目標設定以 helper 指令讀取同一個 `~/.secrets/srv-authorization`，不含 token
 
 #### Scenario: copilot 使用環境變數
 
@@ -239,6 +224,38 @@ helper 指令 SHALL 使用 `node`，使同一份設定可跨作業系統使用�
 
 - **WHEN** 目標 secret 檔已存在且內容與輸入值不同
 - **THEN** 儲存失敗並顯示錯誤，既有 secret 檔與設定檔皆不變
+
+#### Scenario: 貼上多行環境變數
+
+- **WHEN** 使用者在環境變數的名稱欄貼上多行 `名稱=值`
+- **THEN** 每行各自成為一列
+
+### Requirement: 各平台的引用寫法
+
+系統 SHALL 依平台將引用寫成以下格式；`Bearer`、`Basic`、`Token` 前綴 SHALL 保留於設定檔（codex 的 `env_vars` 除外）。
+
+| 平台 | HTTP/SSE header | npx／本機執行檔環境變數 |
+|---|---|---|
+| opencode | `{file:~/.secrets/<檔名>}` 或 `{env:VAR}` | `{file:~/.secrets/<檔名>}` 或 `{env:VAR}` |
+| claude | `headersHelper` 指令讀取 `~/.secrets/<檔名>`，或 `${VAR}` | `${VAR}` |
+| codex | `http_headers_helper` 指令讀取 `~/.secrets/<檔名>` | `env_vars`（僅能轉送同名變數） |
+| copilot | `${VAR}` | `${VAR}` |
+
+#### Scenario: 複製到 claude 或 codex
+
+- **WHEN** 使用者將 token 存於 `~/.secrets/srv-authorization` 的 opencode server 複製到 claude 或 codex
+- **THEN** 目標設定以 helper 指令讀取同一個 `~/.secrets/srv-authorization`，不含 token
+
+### Requirement: 引用的轉換與還原
+
+helper 指令 SHALL 使用 `node`，使同一份設定可跨作業系統使用。編輯由系統產生的 helper 指令時 SHALL 還原為 `{file:}` 形式的 header；無法辨識的 helper 指令 SHALL 以自訂 JSON 原樣保留。
+
+複製到其他平台時 SHALL 將引用轉換為目標平台的寫法，無法表達時 MUST 阻止並提示。連線測試 SHALL 先展開 `~/` 開頭或絕對路徑的 `{file:}` 引用再送出請求；含環境變數引用時 SHALL 提示無法在此測試。
+
+#### Scenario: 還原 helper 指令
+
+- **WHEN** 使用者編輯由系統產生 `headersHelper` 的 claude server
+- **THEN** 驗證 token 的存放位置為獨立檔案，並帶入原本的檔名
 
 #### Scenario: 目標平台無法表達引用
 
