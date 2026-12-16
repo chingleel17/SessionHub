@@ -659,6 +659,15 @@ pub(crate) fn apply_session_project_path_remaps(
                 session.repo_name = None;
                 session.git_branch = None;
             }
+            if session.cwd != old_cwd
+                || session.repo_root != old_repo_root
+                || session
+                    .git_main_worktree
+                    .as_deref()
+                    .is_some_and(|main| remap_path(main, &path_remaps) != main)
+            {
+                session.git_main_worktree = None;
+            }
         }
     }
 

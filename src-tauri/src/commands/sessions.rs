@@ -103,6 +103,7 @@ mod tests {
             provider: "copilot".to_string(),
             cwd: Some(cwd.to_string()),
             repo_root: Some(cwd.to_string()),
+            git_main_worktree: None,
             repo_name: Some("old-project".to_string()),
             git_branch: Some("old-branch".to_string()),
             summary: None,
@@ -120,6 +121,110 @@ mod tests {
         };
         save_sessions_cache_to_db(connection, &["copilot".to_string()], &[session])
             .expect("save old cache");
+    }
+
+    #[test]
+    fn worktree_metadata_uses_git_relationships_and_survives_a_cached_read() {
+        let connection = Connection::open_in_memory().expect("open database");
+        let root = unique_test_dir("worktree-group");
+        let main = root.join("main repo");
+        let linked = root.join("external linked");
+        let detached = root.join("detached");
+        let duplicate = root.join("duplicate");
+        let missing = root.join("no-git");
+        for dir in [&main, &duplicate, &missing] {
+            fs::create_dir_all(dir).expect("create fixture directory");
+        }
+        let git = |cwd: &Path, args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(cwd)
+                .args(args)
+                .output()
+                .expect("run git");
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        for repo in [&main, &duplicate] {
+            git(repo, &["init", "--initial-branch=trunk"]);
+            git(
+                repo,
+                &["remote", "add", "origin", "https://example.com/shared.git"],
+            );
+        }
+        git(
+            &main,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.test",
+                "commit",
+                "--allow-empty",
+                "--no-gpg-sign",
+                "-m",
+                "fixture",
+            ],
+        );
+        git(
+            &main,
+            &["worktree", "add", "-b", "feature/topic", linked.to_str().expect("linked path")],
+        );
+        git(
+            &main,
+            &["worktree", "add", "--detach", detached.to_str().expect("detached path")],
+        );
+
+        seed_old_project_cache(&connection, "old");
+        let mut template = get_sessions_cached_internal(&connection, None, None)
+            .expect("load legacy-shaped row")
+            .remove(0);
+        assert_eq!(template.git_main_worktree, None);
+        template.repo_root = None;
+        template.repo_name = None;
+        template.git_branch = None;
+        let mut sessions: Vec<_> = [
+            ("main", main),
+            ("linked", linked),
+            ("detached", detached),
+            ("duplicate", duplicate),
+            ("missing", missing),
+        ]
+        .into_iter()
+        .map(|(id, cwd)| SessionInfo {
+            id: id.into(),
+            cwd: Some(cwd.to_string_lossy().into_owned()),
+            ..template.clone()
+        })
+        .collect();
+        crate::sessions::refresh_session_project_metadata(&connection, &mut sessions)
+            .expect("enrich");
+        assert!(sessions[0].repo_root.is_some());
+        assert_eq!(sessions[0].git_main_worktree, sessions[0].repo_root);
+        assert_eq!(sessions[1].git_main_worktree, sessions[0].repo_root);
+        assert_ne!(sessions[1].repo_root, sessions[0].repo_root);
+        assert_eq!(sessions[1].git_branch.as_deref(), Some("feature/topic"));
+        assert_eq!(sessions[2].git_main_worktree, sessions[0].repo_root);
+        assert_eq!(sessions[2].git_branch, None);
+        assert_eq!(sessions[3].repo_name, sessions[0].repo_name);
+        assert_eq!(sessions[3].git_main_worktree, sessions[3].repo_root);
+        assert_ne!(sessions[3].git_main_worktree, sessions[0].git_main_worktree);
+        assert_eq!(sessions[3].git_branch, None);
+        assert_eq!(sessions[4].git_main_worktree, None);
+
+        save_sessions_cache_to_db(&connection, &["copilot".into()], &sessions).expect("persist");
+        let cached = get_sessions_cached_internal(&connection, None, None).expect("read cache");
+        for session in &sessions {
+            let cache_row = cached
+                .iter()
+                .find(|row| row.id == session.id)
+                .expect("cached session");
+            assert_eq!(cache_row.git_main_worktree, session.git_main_worktree);
+        }
+        fs::remove_dir_all(root).expect("clean up fixture");
     }
 
     #[test]

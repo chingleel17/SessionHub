@@ -2569,6 +2569,7 @@ mod tests {
                 provider: "copilot".to_string(),
                 cwd: Some(format!("D:/projects/project-{session_index:05}")),
                 repo_root: None,
+                git_main_worktree: None,
                 repo_name: None,
                 git_branch: None,
                 summary: None,

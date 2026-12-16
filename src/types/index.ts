@@ -10,6 +10,7 @@ export type SessionInfo = {
     provider: string;
     cwd?: string | null;
     repoRoot?: string | null;
+    gitMainWorktree?: string | null;
     repoName?: string | null;
     gitBranch?: string | null;
     summary?: string | null;
@@ -57,6 +58,7 @@ export type AppSettings = {
     externalEditorPath?: string | null;
     showArchived: boolean;
     pinnedProjects?: string[];
+    collapsedWorktreeGroups?: string[];
     enabledProviders: string[];
     providerIntegrations?: ProviderIntegrationStatus[];
     defaultLauncher?: string | null;
@@ -621,6 +623,7 @@ export type ProjectGroup = {
     title: string;
     pathLabel: string;
     branchLabel?: string | null;
+    gitMainWorktree?: string | null;
     sessions: SessionInfo[];
     updatedAtLabel: string;
 };

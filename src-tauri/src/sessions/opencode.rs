@@ -112,6 +112,7 @@ fn build_opencode_session_info(
         provider: OPENCODE_PROVIDER.to_string(),
         cwd,
         repo_root: None,
+        git_main_worktree: None,
         repo_name: None,
         git_branch: None,
         summary: title,

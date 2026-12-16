@@ -451,6 +451,7 @@ impl AppSettings {
             external_editor_path,
             show_archived: false,
             pinned_projects: Vec::new(),
+            collapsed_worktree_groups: Vec::new(),
             enabled_providers,
             provider_integrations: Vec::new(),
             default_launcher: None,
@@ -589,6 +590,14 @@ pub(crate) fn load_settings_internal() -> Result<AppSettings, String> {
 
 /// 輕量讀取已儲存的設定；背景排程與儲存比對不需要探查平台授權或安裝目錄。
 pub(crate) fn load_settings_file_internal() -> Result<AppSettings, String> {
+    let mut settings = read_settings_file()?;
+    settings.terminal_launcher =
+        Some(resolve_terminal_launcher(settings.terminal_launcher.as_deref()).to_string());
+    prune_unavailable_providers(&mut settings);
+    Ok(settings)
+}
+
+fn read_settings_file() -> Result<AppSettings, String> {
     let settings_path = settings_file_path()?;
 
     if !settings_path.exists() {
@@ -598,11 +607,7 @@ pub(crate) fn load_settings_file_internal() -> Result<AppSettings, String> {
     let content = std::fs::read_to_string(&settings_path)
         .map_err(|error| format!("failed to read settings file: {error}"))?;
 
-    let mut settings = parse_settings_content(&content)?;
-    settings.terminal_launcher =
-        Some(resolve_terminal_launcher(settings.terminal_launcher.as_deref()).to_string());
-    prune_unavailable_providers(&mut settings);
-    Ok(settings)
+    parse_settings_content(&content)
 }
 
 /// 平台根目錄不存在（未安裝）時，從「啟用平台」與「用量監控平台」移除，
@@ -650,6 +655,10 @@ pub(crate) fn save_settings_with_reset_credit_mode(
         .map_err(|_| "無法鎖定設定".to_string())?;
     let mut settings = settings.clone();
     let previous = load_settings_file_internal()?;
+    settings.pinned_projects.clone_from(&previous.pinned_projects);
+    settings
+        .collapsed_worktree_groups
+        .clone_from(&previous.collapsed_worktree_groups);
     if !update_reset_credits {
         let saved = &previous;
         settings.codex_reset_credit_reminder_enabled = saved.codex_reset_credit_reminder_enabled;
@@ -659,10 +668,36 @@ pub(crate) fn save_settings_with_reset_credit_mode(
         settings.codex_reset_credit_auto_use_enabled = saved.codex_reset_credit_auto_use_enabled;
     }
     validate_reset_credit_settings(&settings)?;
+    write_settings_file(&settings)?;
+    if reset_credit_settings_changed(&previous, &settings) {
+        SETTINGS_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    Ok(())
+}
+
+pub(crate) fn save_sidebar_preferences_internal(
+    pinned_projects: Option<Vec<String>>,
+    collapsed_worktree_groups: Option<Vec<String>>,
+) -> Result<(), String> {
+    let _gate = SETTINGS_WRITE_GATE
+        .lock()
+        .map_err(|_| "無法鎖定設定".to_string())?;
+    let mut settings = read_settings_file()?;
+    if let Some(pinned_projects) = pinned_projects {
+        settings.pinned_projects = pinned_projects;
+    }
+    if let Some(collapsed_worktree_groups) = collapsed_worktree_groups {
+        settings.collapsed_worktree_groups = collapsed_worktree_groups;
+    }
+    write_settings_file(&settings)
+}
+
+fn write_settings_file(settings: &AppSettings) -> Result<(), String> {
     let settings_path = settings_file_path()?;
     crate::db::ensure_parent_dir(&settings_path)?;
 
-    let content = serde_json::to_string_pretty(&settings)
+    let content = serde_json::to_string_pretty(settings)
         .map_err(|error| format!("failed to serialize settings: {error}"))?;
 
     let temporary_path = settings_path.with_extension(format!("json.{}.tmp", std::process::id()));
@@ -672,10 +707,6 @@ pub(crate) fn save_settings_with_reset_credit_mode(
         let _ = std::fs::remove_file(&temporary_path);
         return Err(format!("failed to replace settings file: {error}"));
     }
-    if reset_credit_settings_changed(&previous, &settings) {
-        SETTINGS_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    }
-
     Ok(())
 }
 
@@ -743,6 +774,44 @@ fn parse_settings_content(content: &str) -> Result<AppSettings, String> {
         }
     }
     serde_json::from_value(value).map_err(|error| format!("failed to parse settings file: {error}"))
+}
+
+#[cfg(test)]
+mod sidebar_settings_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_settings_and_sidebar_preferences_round_trip() {
+        let _guard = crate::shared_env_test_lock().lock().expect("env lock");
+        let root =
+            std::env::temp_dir().join(format!("sessionhub-sidebar-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("mkdir");
+        let previous = std::env::var_os("COPILOT_SESSION_MANAGER_APPDATA_OVERRIDE");
+        std::env::set_var("COPILOT_SESSION_MANAGER_APPDATA_OVERRIDE", &root);
+        let path = settings_file_path().expect("path");
+        crate::db::ensure_parent_dir(&path).expect("parent");
+        std::fs::write(
+            &path,
+            r#"{"copilotRoot":"","showArchived":true,"pinnedProjects":["c:\\repo"]}"#,
+        )
+        .expect("legacy file");
+        let old = load_settings_file_internal().expect("read legacy file");
+        assert!(old.collapsed_worktree_groups.is_empty());
+
+        save_sidebar_preferences_internal(None, Some(vec![r"c:\repo".into()])).expect("collapse");
+        save_sidebar_preferences_internal(Some(vec![r"d:\other".into()]), None).expect("pin");
+        save_settings_with_reset_credit_mode(&old, false).expect("regular save with stale form");
+        let restarted = load_settings_file_internal().expect("read settings after restart");
+        match previous {
+            Some(value) => std::env::set_var("COPILOT_SESSION_MANAGER_APPDATA_OVERRIDE", value),
+            None => std::env::remove_var("COPILOT_SESSION_MANAGER_APPDATA_OVERRIDE"),
+        }
+        std::fs::remove_dir_all(root).expect("clean up fixture");
+
+        assert_eq!(restarted.pinned_projects, [r"d:\other"]);
+        assert_eq!(restarted.collapsed_worktree_groups, [r"c:\repo"]);
+        assert!(restarted.show_archived);
+    }
 }
 
 #[cfg(test)]

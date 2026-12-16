@@ -10,6 +10,7 @@ type ProjectPickerDialogProps = {
   onClose: () => void;
   onOpenProject: (projectKey: string) => void;
   onPinProject: (projectKey: string) => void;
+  isProjectPinned: (projectKey: string) => boolean;
 };
 
 function getFocusableElements(container: HTMLElement): HTMLElement[] {
@@ -26,6 +27,7 @@ export function ProjectPickerDialog({
   onClose,
   onOpenProject,
   onPinProject,
+  isProjectPinned,
 }: ProjectPickerDialogProps) {
   const { t } = useI18n();
   const dialogRef = useRef<HTMLElement | null>(null);
@@ -128,14 +130,16 @@ export function ProjectPickerDialog({
                   >
                     {t("sidebar.projectPicker.open")}
                   </Button>
-                  <Button
-                    variant="primary"
-                    disabled={Boolean(busyProjectKey)}
-                    aria-label={`${t("sidebar.projectPicker.pin")} ${project.title}`}
-                    onClick={() => onPinProject(project.key)}
-                  >
-                    {t("sidebar.projectPicker.pin")}
-                  </Button>
+                  {!isProjectPinned(project.key) ? (
+                    <Button
+                      variant="primary"
+                      disabled={Boolean(busyProjectKey)}
+                      aria-label={`${t("sidebar.projectPicker.pin")} ${project.title}`}
+                      onClick={() => onPinProject(project.key)}
+                    >
+                      {t("sidebar.projectPicker.pin")}
+                    </Button>
+                  ) : null}
                 </div>
               </div>
             ))}

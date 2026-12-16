@@ -578,6 +578,7 @@ pub fn run() {
             search_session_content,
             get_settings,
             save_settings,
+            save_sidebar_preferences,
             install_provider_integration,
             update_provider_integration,
             recheck_provider_integration,
@@ -1640,6 +1641,7 @@ mod tests {
             provider: "copilot".to_string(),
             cwd: None,
             repo_root: None,
+            git_main_worktree: None,
             repo_name: None,
             git_branch: None,
             summary: None,
@@ -1687,6 +1689,7 @@ mod tests {
             provider: "copilot".to_string(),
             cwd: None,
             repo_root: None,
+            git_main_worktree: None,
             repo_name: None,
             git_branch: None,
             summary: None,
@@ -1708,6 +1711,7 @@ mod tests {
             provider: "copilot".to_string(),
             cwd: None,
             repo_root: None,
+            git_main_worktree: None,
             repo_name: None,
             git_branch: None,
             summary: None,
@@ -3846,6 +3850,7 @@ mod tests {
                     provider: "copilot".to_string(),
                     cwd: Some("C:/proj/a".to_string()),
                     repo_root: Some("C:/proj".to_string()),
+                    git_main_worktree: Some("C:/main".to_string()),
                     repo_name: Some("proj".to_string()),
                     git_branch: Some("main".to_string()),
                     summary: Some("initial session".to_string()),
@@ -3866,6 +3871,7 @@ mod tests {
                     provider: "copilot".to_string(),
                     cwd: Some("C:/proj/b".to_string()),
                     repo_root: Some("C:/proj".to_string()),
+                    git_main_worktree: None,
                     repo_name: Some("proj".to_string()),
                     git_branch: Some("feature/test".to_string()),
                     summary: None,
@@ -3898,6 +3904,7 @@ mod tests {
             assert_eq!(a.provider, "copilot");
             assert_eq!(a.cwd.as_deref(), Some("C:/proj/a"));
             assert_eq!(a.repo_root.as_deref(), Some("C:/proj"));
+            assert_eq!(a.git_main_worktree.as_deref(), Some("C:/main"));
             assert_eq!(a.repo_name.as_deref(), Some("proj"));
             assert_eq!(a.git_branch.as_deref(), Some("main"));
             assert_eq!(a.summary.as_deref(), Some("initial session"));
