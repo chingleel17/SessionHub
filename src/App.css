@@ -6626,6 +6626,22 @@ html.embedded-quota-view .quota-overlay-no-drag {
 }
 
 /* ── Plans & Specs Explorer Layout ──────────────────── */
+/* Plans & Specs 使用分頁列下方的剩餘高度，捲動留給各欄。 */
+.workspace-content:has(> .project-page > .explorer-layout) {
+  grid-template-rows: minmax(0, 1fr);
+  overflow: hidden;
+}
+
+.project-page:has(> .explorer-layout) {
+  grid-template-rows: auto minmax(0, 1fr);
+  min-height: 0;
+}
+
+.project-page > .explorer-layout {
+  height: auto;
+  min-height: 0;
+}
+
 .explorer-layout {
   --explorer-content-inset: 6px;
   --explorer-source-font-size: 12px;
@@ -8252,6 +8268,11 @@ button.agents-status-pill.agents-status-pill--neutral:hover {
     min-width: 0;
     border-right: none;
     border-bottom: 1px solid var(--color-border-subtle);
+  }
+
+  .project-page > .explorer-layout > .explorer-panel:not(.explorer-panel--collapsed) {
+    flex-basis: 40%;
+    min-height: 0;
   }
 
   .explorer-resizer {

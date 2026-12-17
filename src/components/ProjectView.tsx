@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../i18n/I18nProvider";
 import { compareProviders } from "../utils/providerOrder";
 import { DropdownMenu } from "./DropdownMenu";
@@ -15,7 +15,6 @@ import type {
   SessionInfo,
   SessionSearchTarget,
   SessionStats,
-  SessionTodo,
   SkillsScanResult,
   SyncReport,
   SyncRequest,
@@ -34,7 +33,8 @@ import { ProjectStatsBanner } from "./ProjectStatsBanner";
 import { SessionCard } from "./SessionCard";
 import { SessionTodosTab } from "./SessionTodosTab";
 import { getProviderLabel } from "../utils/providerLabel";
-import { prioritizeSessionSource } from "../utils/sessionCatalog";
+import { getUpdatedRangeBounds, matchesSessionFilters, paginateProjectSessions, selectProjectSessions, type SessionUpdatedRange } from "../utils/projectSessions";
+import { VisibleSessionTodos, type SessionTodoReader } from "../lib/sessionTodos";
 import { Button } from "./ui/Button";
 
 const FILTER_EXPANDED_STORAGE_KEY = "sessionFilterExpanded";
@@ -49,40 +49,6 @@ const PROJECT_LAUNCHER_OPTIONS: { type: IdeLauncherType; label: string; icon: st
   { type: "copilot", label: getProviderLabel("copilot"), icon: "C", availKey: "copilot" },
   { type: "gemini", label: "Gemini", icon: "G", availKey: "gemini" },
 ];
-
-type SessionUpdatedRange = "all" | "week" | "month" | "custom";
-type UpdatedRangeBounds = { start: number | null; end: number | null };
-
-const SESSIONS_PAGE_SIZE = 20;
-
-function getUpdatedRangeBounds(range: SessionUpdatedRange, customStart: string, customEnd: string): UpdatedRangeBounds | null {
-  const now = new Date();
-  if (range === "week") {
-    const start = new Date(now);
-    start.setDate(now.getDate() - ((now.getDay() + 6) % 7));
-    start.setHours(0, 0, 0, 0);
-    return { start: start.getTime(), end: null };
-  }
-
-  if (range === "month") {
-    return { start: new Date(now.getFullYear(), now.getMonth(), 1).getTime(), end: null };
-  }
-
-  if (range !== "custom") return { start: null, end: null };
-  if (customStart && customEnd && customStart > customEnd) return null;
-  const start = customStart ? new Date(`${customStart}T00:00:00`).getTime() : null;
-  const end = customEnd ? new Date(`${customEnd}T23:59:59.999`).getTime() : null;
-  return { start, end };
-}
-
-function isSessionInUpdatedRange(session: SessionInfo, bounds: UpdatedRangeBounds | null): boolean {
-  if (bounds === null) return true;
-  if (!session.updatedAt) return false;
-  const updatedAtTime = Date.parse(session.updatedAt);
-  return !Number.isNaN(updatedAtTime)
-    && (bounds.start === null || updatedAtTime >= bounds.start)
-    && (bounds.end === null || updatedAtTime <= bounds.end);
-}
 
 type Props = {
   project: ProjectGroup;
@@ -107,8 +73,7 @@ type Props = {
   onTogglePin: () => void;
   sessionStats: Record<string, SessionStats | undefined>;
   sessionStatsLoading: Record<string, boolean | undefined>;
-  sessionTodos: Record<string, SessionTodo[] | undefined>;
-  sessionTodosLoading: Record<string, boolean | undefined>;
+  onReadSessionTodos: SessionTodoReader;
   sessionsLoading: boolean;
   sisyphusData: SisyphusData | undefined;
   openspecData: OpenSpecData | undefined;
@@ -187,56 +152,11 @@ type Props = {
   analyticsWorkspace: Omit<UsageAnalyticsViewProps, "fixedCwd" | "hideProjectRanking">;
 };
 
-function filterAndSortSessions(
-  sessions: SessionInfo[],
-  searchTerm: string,
-  sortKey: SortKey,
-  selectedTags: string[],
-  showEmpty: boolean,
-  selectedProviders: string[],
-  updatedRange: SessionUpdatedRange,
-  customRangeStart: string,
-  customRangeEnd: string,
-  contentMatchIds: Set<string> | null,
-) {
-  const normalizedSearchTerm = searchTerm.trim().toLowerCase();
-  const updatedBounds = getUpdatedRangeBounds(updatedRange, customRangeStart, customRangeEnd);
-
-  const filtered = sessions.filter((session) => {
-    if (selectedProviders.length > 0 && !selectedProviders.includes(session.provider)) return false;
-    if (!showEmpty && !session.hasEvents) return false;
-    if (!isSessionInUpdatedRange(session, updatedBounds)) return false;
-
-    const matchesTags =
-      selectedTags.length === 0 || selectedTags.every((tag) => session.tags.includes(tag));
-
-    if (!matchesTags) return false;
-    if (!normalizedSearchTerm) return true;
-
-    const haystacks = [
-      session.id,
-      session.summary ?? "",
-      session.notes ?? "",
-      session.tags.join(" "),
-    ];
-
-    return haystacks.some((value) => value.toLowerCase().includes(normalizedSearchTerm))
-      || contentMatchIds?.has(session.id) === true;
-  });
-
-  return filtered.sort((left, right) => {
-    switch (sortKey) {
-      case "createdAt":
-        return (right.createdAt ?? "").localeCompare(left.createdAt ?? "");
-      case "summary": {
-        const getTitle = (s: SessionInfo) => s.summary?.trim() || s.id;
-        return getTitle(left).localeCompare(getTitle(right));
-      }
-      case "updatedAt":
-      default:
-        return (right.updatedAt ?? "").localeCompare(left.updatedAt ?? "");
-    }
-  });
+// 所有卡片共用穩定的事件入口，點擊時仍使用最新分頁及專案的處理函式。
+function useCardAction<Args extends unknown[]>(action: (...args: Args) => void) {
+  const current = useRef(action);
+  useLayoutEffect(() => { current.current = action; }, [action]);
+  return useCallback((...args: Args) => current.current(...args), []);
 }
 
 export function ProjectView({
@@ -262,8 +182,7 @@ export function ProjectView({
   onTogglePin,
   sessionStats,
   sessionStatsLoading,
-  sessionTodos,
-  sessionTodosLoading,
+  onReadSessionTodos,
   sessionsLoading,
   sisyphusData,
   openspecData,
@@ -348,7 +267,6 @@ export function ProjectView({
   const [contentMatchIds, setContentMatchIds] = useState<Set<string> | null>(null);
   const [isContentSearching, setIsContentSearching] = useState(false);
   const contentSearchRequestId = useRef(0);
-  const [currentPage, setCurrentPage] = useState(1);
   const [isFilterExpanded, setIsFilterExpanded] = useState(() => {
     return window.localStorage.getItem(FILTER_EXPANDED_STORAGE_KEY) === "true";
   });
@@ -389,6 +307,20 @@ export function ProjectView({
     onActivePlanChange(null);
   };
 
+  const cardActions = {
+    onCopyCommand: useCardAction(onCopyCommand),
+    onEditNotes: useCardAction(onEditNotes),
+    onEditTags: useCardAction(onEditTags),
+    onEditTag: useCardAction(onEditTag),
+    onOpenPlan: useCardAction(handleOpenPlanSubTab),
+    onOpenTodos: useCardAction(handleOpenTodosSubTab),
+    onArchive: useCardAction(onArchive),
+    onUnarchive: useCardAction(onUnarchive),
+    onDelete: useCardAction(onDelete),
+    onResumeSession: useCardAction(onResumeSession),
+    onFocusTerminal: useCardAction(onFocusTerminal),
+  };
+
   const handleCloseDetailSubTab = (detailKey: string) => {
     const detail = parseDetailTabKey(detailKey);
     const nextKeys = openDetailKeys.filter((k) => k !== detailKey);
@@ -426,59 +358,27 @@ export function ProjectView({
     [customRangeStart, customRangeEnd, lastValidCustomRange],
   );
 
-  const filteredSessions = useMemo(
-    () =>
-      prioritizeSessionSource(filterAndSortSessions(
-        project.sessions,
-        searchTerm,
-        sortKey,
-        selectedTags,
-        showEmptySessions,
-        selectedProviders,
-        selectedUpdatedRange,
-        effectiveCustomRange.start,
-        effectiveCustomRange.end,
-        contentMatchIds,
-      ), analyticsSource),
+  const { filteredSessions, hiddenCount } = useMemo(
+    () => selectProjectSessions(project.sessions, {
+      searchTerm,
+      sortKey,
+      selectedTags,
+      showEmptySessions,
+      selectedProviders,
+      updatedRange: selectedUpdatedRange,
+      customRange: effectiveCustomRange,
+      contentMatchIds,
+      analyticsSource,
+    }),
     [project.sessions, searchTerm, sortKey, selectedTags, showEmptySessions, selectedProviders, selectedUpdatedRange, effectiveCustomRange, contentMatchIds, analyticsSource],
   );
-
-  const hiddenCount = useMemo(() => {
-    const withoutHide = filterAndSortSessions(
-      project.sessions,
-      searchTerm,
-      sortKey,
-      selectedTags,
-      true,
-      selectedProviders,
-      selectedUpdatedRange,
-      effectiveCustomRange.start,
-      effectiveCustomRange.end,
-      null,
-    );
-    const withHide = filterAndSortSessions(
-      project.sessions,
-      searchTerm,
-      sortKey,
-      selectedTags,
-      false,
-      selectedProviders,
-      selectedUpdatedRange,
-      effectiveCustomRange.start,
-      effectiveCustomRange.end,
-      null,
-    );
-    return withoutHide.length - withHide.length;
-  }, [project.sessions, searchTerm, sortKey, selectedTags, selectedProviders, selectedUpdatedRange, effectiveCustomRange]);
 
   const contentSearchTargets = useMemo(() => {
     const bounds = getUpdatedRangeBounds(selectedUpdatedRange, effectiveCustomRange.start, effectiveCustomRange.end);
     if (bounds === null) return [];
     return project.sessions
-      .filter((session) => (selectedProviders.length === 0 || selectedProviders.includes(session.provider))
-        && (showEmptySessions || session.hasEvents)
-        && isSessionInUpdatedRange(session, bounds)
-        && (selectedTags.length === 0 || selectedTags.every((tag) => session.tags.includes(tag))))
+      .filter((session) => (showEmptySessions || session.hasEvents)
+        && matchesSessionFilters(session, selectedProviders, selectedTags, bounds))
       .map(({ id, provider, sessionDir }) => ({ id, provider, sessionDir }));
   }, [project.sessions, selectedProviders, showEmptySessions, selectedUpdatedRange, effectiveCustomRange, selectedTags]);
 
@@ -509,20 +409,20 @@ export function ProjectView({
     return () => window.clearTimeout(timer);
   }, [searchInContent, searchTerm, contentSearchTargets, onSearchSessionContent, onContentSearchError]);
 
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [searchTerm, sortKey, selectedTags, selectedProviders, selectedUpdatedRange, effectiveCustomRange, showEmptySessions, searchInContent, filteredSessions.length, analyticsSource]);
-
-  const totalPages = Math.ceil(filteredSessions.length / SESSIONS_PAGE_SIZE);
-  const paginatedSessions = useMemo(() => {
-    const startIndex = (currentPage - 1) * SESSIONS_PAGE_SIZE;
-    return filteredSessions.slice(startIndex, startIndex + SESSIONS_PAGE_SIZE);
-  }, [currentPage, filteredSessions]);
-
-  const pageStart = filteredSessions.length === 0 ? 0 : (currentPage - 1) * SESSIONS_PAGE_SIZE + 1;
-  const pageEnd = filteredSessions.length === 0
-    ? 0
-    : Math.min(currentPage * SESSIONS_PAGE_SIZE, filteredSessions.length);
+  // Reset before committing the page so TODO observers never mount for an intermediate page.
+  const resultCount = filteredSessions.length;
+  const pageScope = useMemo(
+    () => ({ searchTerm, sortKey, selectedTags, selectedProviders, selectedUpdatedRange, effectiveCustomRange,
+      showEmptySessions, searchInContent, resultCount, analyticsSource }),
+    [searchTerm, sortKey, selectedTags, selectedProviders, selectedUpdatedRange, effectiveCustomRange,
+      showEmptySessions, searchInContent, resultCount, analyticsSource],
+  );
+  const [pagination, setPagination] = useState({ scope: pageScope, page: 1 });
+  const currentPage = pagination.scope === pageScope ? pagination.page : 1;
+  const { paginatedSessions, totalPages, pageStart, pageEnd } = useMemo(
+    () => paginateProjectSessions(filteredSessions, currentPage),
+    [filteredSessions, currentPage],
+  );
 
   return (
     <section className="project-page">
@@ -870,7 +770,7 @@ export function ProjectView({
                     type="button"
                     className="ghost-button session-pagination-btn"
                     disabled={currentPage <= 1}
-                    onClick={() => setCurrentPage((page) => Math.max(1, page - 1))}
+                    onClick={() => setPagination({ scope: pageScope, page: Math.max(1, currentPage - 1) })}
                   >
                     {t("session.pagination.prev")}
                   </button>
@@ -883,7 +783,7 @@ export function ProjectView({
                     type="button"
                     className="ghost-button session-pagination-btn"
                     disabled={currentPage >= totalPages}
-                    onClick={() => setCurrentPage((page) => Math.min(totalPages, page + 1))}
+                    onClick={() => setPagination({ scope: pageScope, page: Math.min(totalPages, currentPage + 1) })}
                   >
                     {t("session.pagination.next")}
                   </button>
@@ -904,30 +804,25 @@ export function ProjectView({
               {t("session.filter.noResults")}
             </div>
           ) : (
-            paginatedSessions.map((session) => (
-              <SessionCard
-                key={session.id}
-                session={session}
-                onCopyCommand={onCopyCommand}
-                onEditNotes={onEditNotes}
-                onEditTags={onEditTags}
-                onEditTag={onEditTag}
-                onOpenPlan={handleOpenPlanSubTab}
-                onOpenTodos={handleOpenTodosSubTab}
-                onArchive={onArchive}
-                onUnarchive={onUnarchive}
-                onDelete={onDelete}
-                 stats={sessionStats[session.sessionDir]}
-                 statsLoading={Boolean(sessionStatsLoading[session.sessionDir])}
-                todos={sessionTodos[session.id] ?? []}
-                todosLoading={Boolean(sessionTodosLoading[session.id])}
-                activityStatus={activityStatusMap.get(session.id)}
-                onResumeSession={onResumeSession}
-                isLaunching={launchingTarget === `session:${session.id}`}
-                launchDisabled={launchingTarget !== null}
-                onFocusTerminal={onFocusTerminal}
-              />
-            ))
+            <VisibleSessionTodos sessions={paginatedSessions} stats={sessionStats} onRead={onReadSessionTodos}>
+              {(getTodos) => paginatedSessions.map((session) => {
+                const { todos, isLoading } = getTodos(session);
+                return (
+                  <SessionCard
+                    key={session.id}
+                    session={session}
+                    {...cardActions}
+                    stats={sessionStats[session.sessionDir]}
+                    statsLoading={Boolean(sessionStatsLoading[session.sessionDir])}
+                    todos={todos}
+                    todosLoading={isLoading}
+                    activityStatus={activityStatusMap.get(session.id)}
+                    isLaunching={launchingTarget === `session:${session.id}`}
+                    launchDisabled={launchingTarget !== null}
+                  />
+                );
+              })}
+            </VisibleSessionTodos>
           )}
           </div>
         </div>
@@ -1016,12 +911,15 @@ export function ProjectView({
           const todoSession = project.sessions.find((s) => s.id === sessionId);
           if (!todoSession) return null;
           return (
-            <SessionTodosTab
-              session={todoSession}
-              todos={sessionTodos[todoSession.id] ?? []}
-              isLoading={Boolean(sessionTodosLoading[todoSession.id])}
-              onClose={() => handleCloseDetailSubTab(activeSubTab)}
-            />
+            <VisibleSessionTodos sessions={[todoSession]} stats={sessionStats} onRead={onReadSessionTodos}>
+              {(getTodos) => (
+                <SessionTodosTab
+                  session={todoSession}
+                  {...getTodos(todoSession)}
+                  onClose={() => handleCloseDetailSubTab(activeSubTab)}
+                />
+              )}
+            </VisibleSessionTodos>
           );
         })()
       ) : null}

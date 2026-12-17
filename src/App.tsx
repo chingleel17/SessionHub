@@ -80,6 +80,7 @@ import {
 } from "./utils/analyticsTimeZone";
 import { useSessionRealtimeEvents } from "./hooks/useSessionRealtimeEvents";
 import { createSessionRefresh } from "./lib/sessionRefresh";
+import { createBridgeEventLog } from "./lib/bridgeEventLog";
 import { useAppSettingsForm, type ProviderIntegrationAction } from "./hooks/useAppSettingsForm";
 
 import { AgentsConfigView, type AgentsScopeDataBundle } from "./components/AgentsConfigView";
@@ -159,6 +160,10 @@ function getDirectoryPath(filePath: string): string {
 
 function readSessionTodos(sessionDir: string): Promise<SessionTodo[]> {
   return invoke<SessionTodo[]>("read_session_todos", { sessionDir });
+}
+
+function searchSessionContent(query: string, sessions: SessionSearchTarget[]) {
+  return invoke<string[]>("search_session_content", { query, sessions });
 }
 
 function normalizeTags(tags: string[]): string[] {
@@ -343,12 +348,8 @@ function App() {
   const launchInProgressRef = useRef(false);
   const [launchingTarget, setLaunchingTarget] = useState<string | null>(null);
 
-  const [bridgeEventLog, setBridgeEventLog] = useState<BridgeEventLogEntry[]>([]);
-  const [lastBridgeEvent, setLastBridgeEvent] = useState<{ entry: BridgeEventLogEntry; receivedAt: Date } | null>(null);
+  const [bridgeEventLog] = useState(createBridgeEventLog);
   const [showEventMonitor, setShowEventMonitor] = useState(false);
-  const lastBridgeEventTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const bridgeEventBufferRef = useRef<BridgeEventLogEntry[]>([]);
-  const bridgeEventFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const hasShownOutdatedToast = useRef(false);
   const prevActivityStatusRef = useRef<Map<string, string>>(new Map());
@@ -620,43 +621,17 @@ function App() {
   }, [activePlanSession]);
 
   useEffect(() => {
-    const MAX_LOG = 100;
-    const LAST_EVENT_TTL_MS = 5 * 60 * 1000;
-
+    let listening = true;
     const unlisten = listen<BridgeEventLogEntry>("provider-bridge-event-logged", (event) => {
-      const entry = event.payload;
-
-      bridgeEventBufferRef.current.push(entry);
-      if (bridgeEventFlushTimerRef.current) return;
-
-      bridgeEventFlushTimerRef.current = setTimeout(() => {
-        const bufferedEntries = bridgeEventBufferRef.current;
-        bridgeEventBufferRef.current = [];
-        bridgeEventFlushTimerRef.current = null;
-        if (bufferedEntries.length === 0) return;
-
-        setBridgeEventLog((prev) => {
-          const next = [...prev, ...bufferedEntries];
-          return next.length > MAX_LOG ? next.slice(next.length - MAX_LOG) : next;
-        });
-
-        const latestEntry = bufferedEntries[bufferedEntries.length - 1];
-        setLastBridgeEvent({ entry: latestEntry, receivedAt: new Date() });
-
-        if (lastBridgeEventTimerRef.current) clearTimeout(lastBridgeEventTimerRef.current);
-        lastBridgeEventTimerRef.current = setTimeout(() => {
-          setLastBridgeEvent(null);
-        }, LAST_EVENT_TTL_MS);
-      }, 200);
+      if (listening) bridgeEventLog.enqueue(event.payload);
     });
 
     return () => {
+      listening = false;
+      bridgeEventLog.stop();
       void unlisten.then((fn) => fn());
-      if (lastBridgeEventTimerRef.current) clearTimeout(lastBridgeEventTimerRef.current);
-      if (bridgeEventFlushTimerRef.current) clearTimeout(bridgeEventFlushTimerRef.current);
-      bridgeEventBufferRef.current = [];
     };
-  }, []);
+  }, [bridgeEventLog]);
 
   useEffect(() => {
     if (!toastMessage) return undefined;
@@ -674,8 +649,9 @@ function App() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, []);
 
-  const searchSessionContent = (query: string, sessions: SessionSearchTarget[]) =>
-    invoke<string[]>("search_session_content", { query, sessions });
+  const onContentSearchError = useCallback((error: unknown) => {
+    showToast(resolveErrorMessage(error, t("session.filter.searchError")));
+  }, [showToast, t]);
 
   const {
     settingsForm,
@@ -1084,7 +1060,9 @@ function App() {
   // 才會正常重整 openspec，以真實掃描結果覆蓋樂觀值。
   const openspecOptimisticUntilRef = useRef<number>(0);
   const refreshProjectSpecLayers = useCallback(async (projectDir: string) => {
-    // 先標記所有層過期，僅立即重掃 active；其餘層由相依查詢依序接手。
+    // 進行中的掃描可能早於這次變更，先取消，避免舊結果完成時清除過期標記。
+    await queryClient.cancelQueries({ queryKey: ["project_specs", projectDir] });
+    // 標記所有層過期，僅立即重掃 active；其餘層由相依查詢依序接手。
     await queryClient.invalidateQueries({ queryKey: ["project_specs", projectDir], refetchType: "none" });
     await queryClient.invalidateQueries({ queryKey: ["project_specs", projectDir, "active"], exact: true });
   }, [queryClient]);
@@ -1099,7 +1077,8 @@ function App() {
       planSpecsRefreshTimerRef.current = setTimeout(async () => {
         const suppressOpenspec = Date.now() < openspecOptimisticUntilRef.current;
         await Promise.all([
-          queryClient.invalidateQueries({ queryKey: ["project_plans", projectDir] }),
+          queryClient.cancelQueries({ queryKey: ["project_plans", projectDir] })
+            .then(() => queryClient.invalidateQueries({ queryKey: ["project_plans", projectDir] })),
           ...(!suppressOpenspec
             ? [refreshProjectSpecLayers(projectDir)]
             : []),
@@ -1184,33 +1163,12 @@ function App() {
     [sessionStatsQuery.isLoading, sessionCatalog],
   );
 
-  const sessionTodoQueries = useQueries({
-    queries: (sessionsQuery.data ?? []).map((session) => ({
-      queryKey: ["session_todos", session.sessionDir],
-      queryFn: () => readSessionTodos(session.sessionDir),
-      staleTime: 60_000,
-      enabled: session.provider === "copilot" && Boolean(session.sessionDir),
-      refetchInterval: () => (sessionStatsMap[session.sessionDir]?.isLive ? 30_000 : false),
-    })),
-  });
-
-  const sessionTodosMap = useMemo(
-    () => Object.fromEntries(
-      (sessionsQuery.data ?? []).map((session, index) => [session.id, sessionTodoQueries[index]?.data ?? []]),
-    ) as Record<string, SessionTodo[]>,
-    [sessionTodoQueries, sessionsQuery.data],
-  );
-
-  const sessionTodosLoadingMap = useMemo(
-    () => Object.fromEntries(
-      (sessionsQuery.data ?? []).map((session, index) => [session.id, sessionTodoQueries[index]?.isLoading]),
-    ) as Record<string, boolean | undefined>,
-    [sessionTodoQueries, sessionsQuery.data],
-  );
-
+  // 保留專案檔案監聽，其他分頁只標記快取過期，切回時才分層讀取。
+  const plansSpecsActive = Boolean(activeProject?.pathLabel
+    && getProjectSubTabState(activeProject.key).activeSubTab === "plans-specs");
   const sisyphusQuery = useQuery({
     queryKey: ["project_plans", activeProject?.pathLabel ?? ""],
-    enabled: Boolean(activeProject?.pathLabel),
+    enabled: plansSpecsActive,
     queryFn: () => withTimeout(invoke<SisyphusData>("get_project_plans", { projectDir: activeProject?.pathLabel }), PROJECT_SCAN_TIMEOUT_MS, t("plansSpecs.scanTimeout")),
     retry: false,
     staleTime: 30_000,
@@ -1218,7 +1176,7 @@ function App() {
 
   const openspecActiveQuery = useQuery({
     queryKey: ["project_specs", activeProject?.pathLabel ?? "", "active"],
-    enabled: Boolean(activeProject?.pathLabel),
+    enabled: plansSpecsActive,
     queryFn: () => withTimeout(invoke<OpenSpecData>("get_project_specs", { projectDir: activeProject?.pathLabel, section: "active" }), PROJECT_SCAN_TIMEOUT_MS, t("plansSpecs.scanTimeout")),
     retry: false,
     staleTime: 30_000,
@@ -1226,7 +1184,7 @@ function App() {
 
   const openspecSpecsQuery = useQuery({
     queryKey: ["project_specs", activeProject?.pathLabel ?? "", "specs"],
-    enabled: Boolean(activeProject?.pathLabel) && openspecActiveQuery.isSuccess && !openspecActiveQuery.isFetching,
+    enabled: plansSpecsActive && openspecActiveQuery.isSuccess && !openspecActiveQuery.isFetching,
     queryFn: () => withTimeout(invoke<OpenSpecData>("get_project_specs", { projectDir: activeProject?.pathLabel, section: "specs" }), PROJECT_SCAN_TIMEOUT_MS, t("plansSpecs.scanTimeout")),
     retry: false,
     staleTime: 30_000,
@@ -1234,7 +1192,7 @@ function App() {
 
   const openspecArchivedQuery = useQuery({
     queryKey: ["project_specs", activeProject?.pathLabel ?? "", "archived"],
-    enabled: Boolean(activeProject?.pathLabel) && openspecActiveQuery.isSuccess && !openspecActiveQuery.isFetching
+    enabled: plansSpecsActive && openspecActiveQuery.isSuccess && !openspecActiveQuery.isFetching
       && openspecSpecsQuery.isSuccess && !openspecSpecsQuery.isFetching,
     queryFn: () => withTimeout(invoke<OpenSpecData>("get_project_specs", { projectDir: activeProject?.pathLabel, section: "archived" }), PROJECT_SCAN_TIMEOUT_MS, t("plansSpecs.scanTimeout")),
     retry: false,
@@ -2712,7 +2670,7 @@ function App() {
               showEmptySessions={showEmptySessions}
               onShowEmptySessionsChange={setShowEmptySessions}
               onSearchSessionContent={searchSessionContent}
-              onContentSearchError={(error) => showToast(resolveErrorMessage(error, t("session.filter.searchError")))}
+              onContentSearchError={onContentSearchError}
               totalEmptySessions={deletableEmptySessionCount}
               onToggleArchived={(v) => void handleToggleArchived(v)}
               onCopyCommand={(s) => void handleCopyCommand(s)}
@@ -2728,8 +2686,7 @@ function App() {
               onTogglePin={() => void updateProjectPin(activeProject.key, true)}
               sessionStats={sessionStatsMap}
               sessionStatsLoading={sessionStatsLoadingMap}
-              sessionTodos={sessionTodosMap}
-              sessionTodosLoading={sessionTodosLoadingMap}
+              onReadSessionTodos={readSessionTodos}
               sessionsLoading={sessionsQuery.isLoading}
               sisyphusData={sisyphusQuery.data}
               openspecData={openspecData}
@@ -2895,7 +2852,7 @@ function App() {
 
         {(settingsForm.showStatusBar ?? true) ? (
           <StatusBar
-            lastBridgeEvent={lastBridgeEvent}
+            eventLog={bridgeEventLog}
             onOpenEventMonitor={() => setShowEventMonitor(true)}
             activeSessions={activeSessions}
             waitingSessions={waitingSessions}
@@ -2948,9 +2905,8 @@ function App() {
 
       {showEventMonitor ? (
         <BridgeEventMonitorDialog
-          events={bridgeEventLog}
+          eventLog={bridgeEventLog}
           onClose={() => setShowEventMonitor(false)}
-          onClear={() => setBridgeEventLog([])}
         />
       ) : null}
 
