@@ -22,6 +22,8 @@
 |---|---|---|---|
 | `--color-action-primary` | `#2563eb` | `#3b82f6` | 品牌主色（dark 提亮維持對比） |
 | `--color-action-primary-text` | `#ffffff` | `#ffffff` | primary 按鈕文字 |
+| `--color-selection-bg` / `--color-selection-hover` | `--color-action-primary` / `--color-action-primary-hover` | `#2457bd` / `#204da8` | 藍底白字的控制器、選取導覽列與主要按鈕 |
+| `--color-action-link` / `--color-focus-ring` | `--color-action-primary-hover` / `--color-action-primary` | `#8ab4ff` / `#8ab4ff` | 文字連結與鍵盤焦點；藍底內側焦點改用 `--color-action-primary-text` |
 | `--color-action-primary-subtle-bg` | `rgba(37,99,235,0.08)` | `rgba(59,130,246,0.12)` | hover / active 淡底、subtle 強調 |
 | `--color-action-primary-subtle-border` | `rgba(37,99,235,0.18)` | `rgba(59,130,246,0.24)` | subtle 強調邊框 |
 
@@ -33,7 +35,7 @@
 
 | Token | Light | Dark | 用途 |
 |---|---|---|---|
-| `--color-surface-app` | `#fbfbfc` | `#0e1014` | 頁面最底畫布 |
+| `--color-surface-app` | `#f3f6fb` | `#0e1014` | 頁面最底畫布 |
 | `--color-surface-panel` | `#ffffff` | `#181b22` | 面板 / 需聚焦的卡片 |
 | `--color-surface-subtle` | `#f4f5f7` | `#1d212a` | 次要區塊、報告列 |
 | `--color-surface-input` | `#ffffff` | `#1c202a` | 輸入框 |
@@ -57,7 +59,9 @@ dark 的 app(`#0e1014`) 與 panel(`#181b22`) 保留可辨色差，讓需要卡�
 | Token | Light | Dark |
 |---|---|---|
 | `--color-text-primary` | `#1a1d23` | `#e6e8ec` |
-| `--color-text-secondary` | `#656a72` | `#8b9099` |
+| `--color-text-secondary` | `#656a72` | `#a5abb6` |
+
+頁標題 `--font-size-page-title`（1.875rem）、分區標題 `--font-size-section`（1rem）、次要資訊 `--font-size-meta`（0.8125rem）；留白依序用 `--space-compact`（0.5rem）、`--space-section`（1rem）、`--space-workspace`（1.375rem），以便文字放大時一併調整。
 
 ## 邊框
 
@@ -94,14 +98,40 @@ dark 的 app(`#0e1014`) 與 panel(`#181b22`) 保留可辨色差，讓需要卡�
 
 ## Glassmorphism
 
-僅用於浮層：modal / dropdown / floating panel / context menu。
+導覽與浮層各有材質，先套同主題不透明底，再依支援度和 `prefers-reduced-transparency` 增強。
 
 | Token | 值 |
 |---|---|
 | `--glass-blur` | `20px` |
 | `--glass-bg` | Light `rgba(255,255,255,0.7)` · Dark `rgba(23,26,33,0.7)` |
+| `--navigation-blur` | `10px`，比浮層輕 |
 
-用法：`background: var(--glass-bg); backdrop-filter: blur(var(--glass-blur)); -webkit-backdrop-filter: blur(var(--glass-blur));`。**Sidebar、card、整頁背景禁止玻璃化。**
+| Token | Light | Dark |
+|---|---|---|
+| `--color-navigation-sidebar` | `#e5edf9` | `#1a202d` |
+| `--color-navigation-sidebar-glass` | `rgba(222,233,249,0.78)` | `rgba(29,36,51,0.78)` |
+| `--color-navigation-header` | `#edf2fa` | `#171d27` |
+| `--color-navigation-header-glass` | `rgba(234,240,250,0.72)` | `rgba(24,30,42,0.72)` |
+| `--color-status-bar-bg` | `#eef3f9` | `#151a23` |
+
+浮層需不透明時用 `--color-surface-panel`。卡片、狀態列與整頁背景維持不透明。
+
+## 首頁統計與字母色票
+
+| Token | Light | Dark |
+|---|---|---|
+| `--color-stat-sessions` | `#e8f0fb` | `#202c40` |
+| `--color-stat-projects` | `#eaf5f1` | `#20332f` |
+| `--color-stat-archived` | `#f7f2e9` | `#332d23` |
+| `--color-stat-tokens` | `#f5edf8` | `#302638` |
+| `--color-stat-interactions` | `#e9f4f8` | `#20323b` |
+| `--color-stat-cost` | `#f0eef8` | `#29283a` |
+| `--color-stat-errors` | `#faecec` | `#372729` |
+| `--color-kanban-project` | `#fbfcfe` | `#1a1f29` |
+| `--color-initial-blue-bg` / `--color-initial-blue-text` | `#d8e8ff` / `#234d98` | `#263b61` / `#b1ceff` |
+| `--color-initial-green-bg` / `--color-initial-green-text` | `#d5eee4` / `#21624a` | `#254439` / `#a4e0c7` |
+| `--color-initial-peach-bg` / `--color-initial-peach-text` | `#fae4d8` / `#863a26` | `#4a302a` / `#f6bfaa` |
+| `--color-initial-violet-bg` / `--color-initial-violet-text` | `#e9e0fb` / `#5b369d` | `#3d2e56` / `#d9c2ff` |
 
 ## 動畫
 
@@ -133,5 +163,5 @@ dark 的 app(`#0e1014`) 與 panel(`#181b22`) 保留可辨色差，讓需要卡�
 - 圓角 4px / 8px / 24px / 22px / 14px 等非系統值 → 改四級圓角 token
 - 重陰影 `0 18px 40px` / `0 28px 60px` → 改 `--shadow-panel` / `--shadow-float`
 - app-shell 的高飽和 radial-gradient → 改 `--gradient-app`
-- 內容容器套 glass 或整頁玻璃化 → 只有浮層可 glass
+- 內容容器套 glass 或整頁玻璃化 → 毛玻璃限側欄、應用程式內標題列與浮層
 - 帶藍味的文字色 → 改冷灰 `--color-text-*`

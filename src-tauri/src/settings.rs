@@ -451,7 +451,7 @@ impl AppSettings {
             external_editor_path,
             show_archived: false,
             pinned_projects: Vec::new(),
-            collapsed_worktree_groups: Vec::new(),
+            expanded_worktree_groups: Vec::new(),
             enabled_providers,
             provider_integrations: Vec::new(),
             default_launcher: None,
@@ -657,8 +657,8 @@ pub(crate) fn save_settings_with_reset_credit_mode(
     let previous = load_settings_file_internal()?;
     settings.pinned_projects.clone_from(&previous.pinned_projects);
     settings
-        .collapsed_worktree_groups
-        .clone_from(&previous.collapsed_worktree_groups);
+        .expanded_worktree_groups
+        .clone_from(&previous.expanded_worktree_groups);
     if !update_reset_credits {
         let saved = &previous;
         settings.codex_reset_credit_reminder_enabled = saved.codex_reset_credit_reminder_enabled;
@@ -678,7 +678,7 @@ pub(crate) fn save_settings_with_reset_credit_mode(
 
 pub(crate) fn save_sidebar_preferences_internal(
     pinned_projects: Option<Vec<String>>,
-    collapsed_worktree_groups: Option<Vec<String>>,
+    expanded_worktree_groups: Option<Vec<String>>,
 ) -> Result<(), String> {
     let _gate = SETTINGS_WRITE_GATE
         .lock()
@@ -687,8 +687,8 @@ pub(crate) fn save_sidebar_preferences_internal(
     if let Some(pinned_projects) = pinned_projects {
         settings.pinned_projects = pinned_projects;
     }
-    if let Some(collapsed_worktree_groups) = collapsed_worktree_groups {
-        settings.collapsed_worktree_groups = collapsed_worktree_groups;
+    if let Some(expanded_worktree_groups) = expanded_worktree_groups {
+        settings.expanded_worktree_groups = expanded_worktree_groups;
     }
     write_settings_file(&settings)
 }
@@ -792,13 +792,13 @@ mod sidebar_settings_tests {
         crate::db::ensure_parent_dir(&path).expect("parent");
         std::fs::write(
             &path,
-            r#"{"copilotRoot":"","showArchived":true,"pinnedProjects":["c:\\repo"]}"#,
+            r#"{"copilotRoot":"","showArchived":true,"pinnedProjects":["c:\\repo"],"collapsedWorktreeGroups":["d:\\other"]}"#,
         )
         .expect("legacy file");
         let old = load_settings_file_internal().expect("read legacy file");
-        assert!(old.collapsed_worktree_groups.is_empty());
+        assert!(old.expanded_worktree_groups.is_empty());
 
-        save_sidebar_preferences_internal(None, Some(vec![r"c:\repo".into()])).expect("collapse");
+        save_sidebar_preferences_internal(None, Some(vec![r"c:\repo".into()])).expect("expand");
         save_sidebar_preferences_internal(Some(vec![r"d:\other".into()]), None).expect("pin");
         save_settings_with_reset_credit_mode(&old, false).expect("regular save with stale form");
         let restarted = load_settings_file_internal().expect("read settings after restart");
@@ -809,7 +809,7 @@ mod sidebar_settings_tests {
         std::fs::remove_dir_all(root).expect("clean up fixture");
 
         assert_eq!(restarted.pinned_projects, [r"d:\other"]);
-        assert_eq!(restarted.collapsed_worktree_groups, [r"c:\repo"]);
+        assert_eq!(restarted.expanded_worktree_groups, [r"c:\repo"]);
         assert!(restarted.show_archived);
     }
 }

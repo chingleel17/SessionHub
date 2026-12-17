@@ -47,7 +47,7 @@ export function TagEditDialog({
   };
 
   return (
-    <Modal panelClassName="tag-edit-dialog" ariaLabel={title}>
+    <Modal panelClassName="tag-edit-dialog" ariaLabel={title} onClose={onCancel}>
       <h3>{title}</h3>
       <p>{message}</p>
       <div className="tag-edit-form">
@@ -72,7 +72,7 @@ export function TagEditDialog({
           onChange={(event) => setDraft(event.currentTarget.value)}
           onKeyDown={handleKeyDown}
           placeholder={t("session.prompt.tagInput")}
-          autoFocus
+          data-dialog-autofocus
         />
       </div>
       <div className="dialog-actions">

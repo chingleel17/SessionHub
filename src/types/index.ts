@@ -58,7 +58,7 @@ export type AppSettings = {
     externalEditorPath?: string | null;
     showArchived: boolean;
     pinnedProjects?: string[];
-    collapsedWorktreeGroups?: string[];
+    expandedWorktreeGroups?: string[];
     enabledProviders: string[];
     providerIntegrations?: ProviderIntegrationStatus[];
     defaultLauncher?: string | null;

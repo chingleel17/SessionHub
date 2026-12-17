@@ -288,7 +288,7 @@ function App() {
   const [analyticsPageSize, setAnalyticsPageSize] = useState(10);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [showEmptySessions, setShowEmptySessions] = useState(false);
-  const [temporarilyExpandedGroups, setTemporarilyExpandedGroups] = useState<string[]>([]);
+  const [worktreeReveal, setWorktreeReveal] = useState<{ key: string } | null>(null);
   const attemptedPinMigrationRef = useRef<string | null>(null);
 
   const [activePlanSessionId, setActivePlanSessionId] = useState<string | null>(null);
@@ -318,7 +318,7 @@ function App() {
     session: SessionInfo;
     tags: string[];
   } | null>(null);
-  const [showProjectPicker, setShowProjectPicker] = useState(false);
+  const [pickerExpandedGroups, setPickerExpandedGroups] = useState<ReadonlySet<string> | null>(null);
   const [projectPickerBusyKey, setProjectPickerBusyKey] = useState<string | null>(null);
   const [globalAgentsPrefs, setGlobalAgentsPrefs] = useState<ProjectAgentsPrefs>(DEFAULT_PROJECT_AGENTS_PREFS);
   const [globalAgentsTab, setGlobalAgentsTab] = useState<"agents-md" | "skills" | "commands" | "mcp">("agents-md");
@@ -716,11 +716,6 @@ function App() {
     (pinnedProjects) => invoke("save_sidebar_preferences", { pinnedProjects }),
     (error) => showToast(resolveErrorMessage(error, t("toast.pinnedProjectsSaveFailed"))),
   );
-  const { value: collapsedWorktreeGroups, update: updateCollapsedGroups } = useSidebarPreference(
-    settingsQuery.data ? settingsQuery.data.collapsedWorktreeGroups ?? [] : undefined,
-    (collapsedWorktreeGroups) => invoke("save_sidebar_preferences", { collapsedWorktreeGroups }),
-    (error) => showToast(resolveErrorMessage(error, t("toast.worktreeCollapseSaveFailed"))),
-  );
 
   const showSessionSourceError = (error: unknown) => {
     const sourceErrorKey = sessionSourceErrorKey(error);
@@ -883,14 +878,6 @@ function App() {
     });
   };
 
-  const toggleWorktreeGroup = (key: string) => {
-    const shouldCollapse = !collapsedWorktreeGroups.includes(key) || temporarilyExpandedGroups.includes(key);
-    setTemporarilyExpandedGroups((groups) => groups.filter((group) => group !== key));
-    void updateCollapsedGroups((groups) => shouldCollapse
-      ? [...new Set([...groups, key])]
-      : groups.filter((group) => group !== key));
-  };
-
   const clearOpenProjects = () => {
     if (analyticsSourceProject && !isProjectPinned(analyticsSourceProject.key)) setAnalyticsSourceTarget(null);
     setOpenProjectKeys((current) => current.filter(isProjectPinned));
@@ -900,7 +887,7 @@ function App() {
   const openProjectTab = useCallback((projectKey: string, mainWorktree?: string | null) => {
     const key = mainWorktree ? normalizePath(mainWorktree) : groupKeys.get(projectKey);
     if (key && key !== projectKey) {
-      setTemporarilyExpandedGroups((groups) => groups.includes(key) ? groups : [...groups, key]);
+      setWorktreeReveal({ key });
     }
     setOpenProjectKeys((current) => current.includes(projectKey) ? current : [...current, projectKey]);
     setActiveView(projectKey);
@@ -911,12 +898,11 @@ function App() {
     else setActiveView(view);
   }, [byKey, openProjectTab]);
 
-  const projectPickerCandidates = groupedProjects.filter((project) => {
+  const projectPickerCandidates = pickerExpandedGroups ? groupedProjects.filter((project) => {
     const isHiddenChild = groupKeyFor(project.key) !== project.key
-      && collapsedWorktreeGroups.includes(groupKeyFor(project.key))
-      && !temporarilyExpandedGroups.includes(groupKeyFor(project.key));
+      && !pickerExpandedGroups.has(groupKeyFor(project.key));
     return isHiddenChild || !isProjectPinned(project.key) && !openProjectKeys.includes(project.key);
-  });
+  }) : [];
 
   useEffect(() => {
     setOpenProjectKeys((current) => {
@@ -2088,7 +2074,7 @@ function App() {
   };
 
   const closeProjectPicker = useCallback(() => {
-    setShowProjectPicker(false);
+    setPickerExpandedGroups(null);
     setProjectPickerBusyKey(null);
   }, []);
 
@@ -2524,7 +2510,10 @@ function App() {
         sessionsIsFetching={sessionsQuery.isFetching}
         pinnedTrees={pinnedTrees}
         openTrees={openTrees}
-        collapsedGroupKeys={collapsedWorktreeGroups.filter((key) => !temporarilyExpandedGroups.includes(key))}
+        initialExpandedGroups={settingsQuery.data ? settingsQuery.data.expandedWorktreeGroups ?? [] : undefined}
+        worktreeReveal={worktreeReveal}
+        onSaveExpandedGroups={(expandedWorktreeGroups) => invoke("save_sidebar_preferences", { expandedWorktreeGroups })}
+        onExpansionError={(error) => showToast(resolveErrorMessage(error, t("toast.worktreeCollapseSaveFailed")))}
         openProjectKeys={openProjectKeys}
         onNavigate={navigateToView}
         onOpenProject={openProjectTab}
@@ -2534,14 +2523,13 @@ function App() {
          onReorderPinnedProjects={reorderPinnedProjects}
          onPinProject={(key) => void updateProjectPin(key, false)}
          onTogglePinProject={(key) => void updateProjectPin(key, true)}
-         onToggleWorktreeGroup={toggleWorktreeGroup}
          onOpenProjectFolder={handleOpenPathExternal}
          onCopyProjectPath={handleCopyProjectPath}
          onCollapseToggle={() => setIsSidebarCollapsed((v) => !v)}
           onRefresh={refreshSessions}
           sessionRefreshNotice={sessionRefreshNotice}
          onConfigurePath={() => setActiveView("settings")}
-         onRequestProjectPicker={() => setShowProjectPicker(true)}
+          onRequestProjectPicker={setPickerExpandedGroups}
        />
 
       <section className="workspace">
@@ -2975,7 +2963,7 @@ function App() {
         />
       ) : null}
 
-      {showProjectPicker ? (
+      {pickerExpandedGroups ? (
         <ProjectPickerDialog
           projects={projectPickerCandidates}
           busyProjectKey={projectPickerBusyKey}

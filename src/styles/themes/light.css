@@ -1,8 +1,14 @@
 :root {
   --font-family-sans: "Segoe UI", Inter, Arial, sans-serif;
+  --space-compact: 0.5rem;
+  --space-section: 1rem;
+  --space-workspace: 1.375rem;
+  --font-size-meta: 0.8125rem;
+  --font-size-section: 1rem;
+  --font-size-page-title: 1.875rem;
 
   /* ── Minimal 冷灰中性背景與表面（避免純黑/純白高對比） ── */
-  --color-surface-app: #fbfbfc;
+  --color-surface-app: #f3f6fb;
   --color-surface-panel: #ffffff;
   --color-surface-subtle: #f4f5f7;
   --color-surface-accent: rgba(37, 99, 235, 0.06);
@@ -26,6 +32,10 @@
   --color-action-primary: #2563eb;
   --color-action-primary-hover: #1d4ed8;
   --color-action-primary-text: #ffffff;
+  --color-selection-bg: var(--color-action-primary);
+  --color-selection-hover: var(--color-action-primary-hover);
+  --color-action-link: var(--color-action-primary-hover);
+  --color-focus-ring: var(--color-action-primary);
 
   --color-badge-bg: #e8f0ff;
   --color-badge-text: #2a5bd7;
@@ -44,9 +54,33 @@
   --shadow-float: 0 8px 32px rgba(0, 0, 0, 0.12);
   --shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.18);
 
-  /* ── Glassmorphism 專用（僅浮層類元件） ── */
+  /* ── 浮層與應用程式內導覽材質 ── */
   --glass-blur: 20px;
   --glass-bg: rgba(255, 255, 255, 0.7);
+  --navigation-blur: 10px;
+  --color-navigation-sidebar: #e5edf9;
+  --color-navigation-sidebar-glass: rgba(222, 233, 249, 0.78);
+  --color-navigation-header: #edf2fa;
+  --color-navigation-header-glass: rgba(234, 240, 250, 0.72);
+  --color-status-bar-bg: #eef3f9;
+
+  /* ── C2 首頁統計與專案字母色票 ── */
+  --color-stat-sessions: #e8f0fb;
+  --color-stat-projects: #eaf5f1;
+  --color-stat-archived: #f7f2e9;
+  --color-stat-tokens: #f5edf8;
+  --color-stat-interactions: #e9f4f8;
+  --color-stat-cost: #f0eef8;
+  --color-stat-errors: #faecec;
+  --color-kanban-project: #fbfcfe;
+  --color-initial-blue-bg: #d8e8ff;
+  --color-initial-blue-text: #234d98;
+  --color-initial-green-bg: #d5eee4;
+  --color-initial-green-text: #21624a;
+  --color-initial-peach-bg: #fae4d8;
+  --color-initial-peach-text: #863a26;
+  --color-initial-violet-bg: #e9e0fb;
+  --color-initial-violet-text: #5b369d;
 
   /* ── 動畫 ── */
   --motion-fast: 150ms;
@@ -58,8 +92,7 @@
   --color-scrollbar-thumb: rgba(100, 110, 130, 0.3);
   --color-scrollbar-thumb-hover: rgba(100, 110, 130, 0.5);
 
-  --color-surface-sidebar: linear-gradient(180deg, #f9fafb 0%, #f3f4f6 100%);
-  --color-surface-sidebar-muted: #f1f2f4;
+  --color-surface-sidebar-muted: #edf2f9;
   --color-surface-input: #ffffff;
 
   --color-realtime-dot: #9aa2b0;

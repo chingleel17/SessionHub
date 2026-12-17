@@ -1,10 +1,11 @@
-import { useCallback, useRef, useState, type DragEvent, type MouseEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type DragEvent, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
 import packageJson from "../../package.json";
 import appIcon from "../../src-tauri/icons/icon.png";
 import { useI18n } from "../i18n/I18nProvider";
+import { useSidebarPreference } from "../hooks/useSidebarPreference";
 import type { ProjectGroup, RealtimeStatus } from "../types";
-import type { SidebarProjectTree } from "../utils/sidebarWorktrees";
+import { normalizePath, type SidebarProjectTree } from "../utils/sidebarWorktrees";
 import { ContextMenu } from "./ContextMenu";
 import { IconButton } from "./ui/IconButton";
 import { SidebarResizeHandle } from "./SidebarResizeHandle";
@@ -29,7 +30,10 @@ type SidebarProps = {
   sessionsIsFetching: boolean;
   pinnedTrees: SidebarProjectTree[];
   openTrees: SidebarProjectTree[];
-  collapsedGroupKeys: string[];
+  initialExpandedGroups?: string[];
+  worktreeReveal: { key: string } | null;
+  onSaveExpandedGroups: (keys: string[]) => Promise<unknown>;
+  onExpansionError: (error: unknown) => void;
   openProjectKeys: string[];
   onNavigate: (view: string) => void;
   onOpenProject: (projectKey: string) => void;
@@ -39,20 +43,29 @@ type SidebarProps = {
   onReorderPinnedProjects: (newKeys: string[]) => void;
   onPinProject: (key: string) => void;
   onTogglePinProject: (key: string) => void;
-  onToggleWorktreeGroup: (key: string) => void;
   onOpenProjectFolder: (path: string) => void;
   onCopyProjectPath: (path: string) => void;
   onCollapseToggle: () => void;
   onRefresh: () => void;
   sessionRefreshNotice?: string;
   onConfigurePath: () => void;
-  onRequestProjectPicker: () => void;
+  onRequestProjectPicker: (expanded: ReadonlySet<string>) => void;
 };
 
 type DragSource = "pinned" | "open";
 type DragState = { key: string; source: DragSource };
 
 const serializeDragState = (dragState: DragState) => JSON.stringify(dragState);
+
+const projectInitialTones = ["blue", "green", "peach", "violet"] as const;
+
+function getProjectInitialTone(path: string) {
+  let hash = 0;
+  for (const character of normalizePath(path)) {
+    hash = (Math.imul(hash, 31) + (character.codePointAt(0) ?? 0)) >>> 0;
+  }
+  return projectInitialTones[hash % projectInitialTones.length];
+}
 
 const readDragState = (dataTransfer: DataTransfer): DragState | null => {
   try {
@@ -81,7 +94,10 @@ export function Sidebar({
   sessionsIsFetching,
   pinnedTrees,
   openTrees,
-  collapsedGroupKeys,
+  initialExpandedGroups,
+  worktreeReveal,
+  onSaveExpandedGroups,
+  onExpansionError,
   openProjectKeys,
   onNavigate,
   onOpenProject,
@@ -91,7 +107,6 @@ export function Sidebar({
   onReorderPinnedProjects,
   onPinProject,
   onTogglePinProject,
-  onToggleWorktreeGroup,
   onOpenProjectFolder,
   onCopyProjectPath,
   onCollapseToggle,
@@ -101,6 +116,25 @@ export function Sidebar({
   onRequestProjectPicker,
 }: SidebarProps) {
   const { t } = useI18n();
+  const { value: expandedGroups, update: updateExpandedGroups } = useSidebarPreference(
+    initialExpandedGroups, onSaveExpandedGroups, onExpansionError,
+  );
+  const [revealedGroups, setRevealedGroups] = useState<string[]>([]);
+  useEffect(() => {
+    if (!worktreeReveal) return;
+    const { key } = worktreeReveal;
+    setRevealedGroups((groups) => groups.includes(key) ? groups : [...groups, key]);
+  }, [worktreeReveal]);
+
+  const expandedGroupKeys = new Set([...expandedGroups, ...revealedGroups]);
+  const toggleWorktreeGroup = (key: string) => {
+    if (revealedGroups.includes(key)) {
+      setRevealedGroups((groups) => groups.filter((group) => group !== key));
+    }
+    void updateExpandedGroups((groups) => expandedGroupKeys.has(key)
+      ? groups.filter((group) => group !== key)
+      : [...groups, key]);
+  };
 
   const [dragState, setDragState] = useState<DragState | null>(null);
   const [dragOverKey, setDragOverKey] = useState<string | null>(null);
@@ -297,8 +331,9 @@ export function Sidebar({
 
   const renderTree = ({ parent, children }: SidebarProjectTree, source: DragSource, index: number) => {
     const isPinned = source === "pinned";
+    const initialTone = getProjectInitialTone(parent.pathLabel);
     const itemClass = isPinned ? "sidebar-pinned-item" : "sidebar-open-item";
-    const expanded = !collapsedGroupKeys.includes(parent.key);
+    const expanded = expandedGroupKeys.has(parent.key);
     const childrenId = `sidebar-worktrees-${encodeURIComponent(parent.key)}`;
     const dragging = dragState?.source === source && dragState.key === parent.key;
     const dragOver = dragState?.source === source && dragOverKey === parent.key;
@@ -314,17 +349,6 @@ export function Sidebar({
       const canClose = !isPinned && openProjectKeys.includes(project.key);
       return (
         <div key={project.key} className={`${itemClass}${child ? " sidebar-worktree-child" : " sidebar-worktree-parent"}`}>
-          {!child && children.length > 0 ? (
-            <IconButton
-              className="sidebar-worktree-toggle"
-              label={t(expanded ? "sidebar.worktree.collapse" : "sidebar.worktree.expand", { name: parent.title })}
-              aria-expanded={expanded}
-              aria-controls={childrenId}
-              onClick={() => onToggleWorktreeGroup(parent.key)}
-            >
-              <ChevronRightIcon size={14} />
-            </IconButton>
-          ) : null}
           <button
             type="button"
             draggable={!child}
@@ -346,7 +370,7 @@ export function Sidebar({
             onDragEnd={child ? undefined : handleDragEnd}
           >
             {!child || isSidebarCollapsed ? (
-              <span className="sidebar-link-icon sidebar-pinned-initial" aria-hidden="true">
+              <span className="sidebar-link-icon sidebar-pinned-initial" data-tone={initialTone} aria-hidden="true">
                 {(child ? branch : project.title).charAt(0).toUpperCase()}
                 {isPinned && !child ? (
                   <span className="sidebar-pin-badge"><PinIcon size={9} /></span>
@@ -355,6 +379,17 @@ export function Sidebar({
             ) : null}
             {child ? <span className="sidebar-pinned-item-label">{branch}</span> : renderGroupLabel(project)}
           </button>
+          {!child && children.length > 0 ? (
+            <IconButton
+              className="sidebar-worktree-toggle"
+              label={t(expanded ? "sidebar.worktree.collapse" : "sidebar.worktree.expand", { name: parent.title })}
+              aria-expanded={expanded}
+              aria-controls={childrenId}
+              onClick={() => toggleWorktreeGroup(parent.key)}
+            >
+              <ChevronRightIcon size={14} />
+            </IconButton>
+          ) : null}
           {canClose ? (
             <button
               type="button"
@@ -380,7 +415,7 @@ export function Sidebar({
         {renderRow(parent)}
         {children.length > 0 ? (
           <div id={childrenId} className="sidebar-worktree-children" hidden={!expanded}>
-            {children.map((child) => renderRow(child, true))}
+            {expanded && children.map((child) => renderRow(child, true))}
           </div>
         ) : null}
       </div>
@@ -412,6 +447,7 @@ export function Sidebar({
           type="button"
           className={`sidebar-link ${activeView === "dashboard" ? "active" : ""}`}
           title={t("sidebar.menu.dashboard")}
+          aria-current={activeView === "dashboard" ? "page" : undefined}
           onClick={() => onNavigate("dashboard")}
         >
           <span className="sidebar-link-icon"><DashboardIcon size={18} /></span>
@@ -435,7 +471,7 @@ export function Sidebar({
             className="sidebar-project-new"
             title={t("sidebar.newProject")}
             aria-label={t("sidebar.newProject")}
-            onClick={onRequestProjectPicker}
+            onClick={() => onRequestProjectPicker(expandedGroupKeys)}
           >
             <span className="sidebar-project-new-label">{t("sidebar.newProjectLabel")}</span>
           </button>
@@ -483,6 +519,7 @@ export function Sidebar({
           type="button"
           className={`sidebar-link ${activeView === "agents-global" ? "active" : ""}`}
           title={t("agents.nav")}
+          aria-current={activeView === "agents-global" ? "page" : undefined}
           onClick={() => onNavigate("agents-global")}
         >
           <span className="sidebar-link-icon"><AgentsIcon size={16} /></span>
@@ -492,6 +529,7 @@ export function Sidebar({
           type="button"
           className={`sidebar-link ${activeView === "settings" ? "active" : ""}`}
           title={t("sidebar.menu.settings")}
+          aria-current={activeView === "settings" ? "page" : undefined}
           onClick={onConfigurePath}
         >
           <span className="sidebar-link-icon"><SettingsIcon size={16} /></span>

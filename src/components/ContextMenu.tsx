@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 type ContextMenuProps = {
@@ -9,6 +9,26 @@ type ContextMenuProps = {
 };
 
 const MENU_MARGIN = 8;
+const menuItemSelector = 'button[role="menuitem"]:not(:disabled)';
+
+export function focusFirstMenuItem(menu: HTMLElement | null) {
+  menu?.querySelector<HTMLElement>(menuItemSelector)?.focus();
+}
+
+export function handleMenuNavigation(event: ReactKeyboardEvent<HTMLElement>) {
+  const items = [...event.currentTarget.querySelectorAll<HTMLElement>(menuItemSelector)];
+  if (items.length === 0 || !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+  const index = items.indexOf(document.activeElement as HTMLElement);
+  let next: number;
+  switch (event.key) {
+    case "Home": next = 0; break;
+    case "End": next = items.length - 1; break;
+    case "ArrowUp": next = index <= 0 ? items.length - 1 : index - 1; break;
+    default: next = (index + 1) % items.length;
+  }
+  event.preventDefault();
+  items[next].focus();
+}
 
 /**
  * 依滑鼠座標定位的右鍵選單：透過 portal 以 `position: fixed` 渲染，
@@ -17,6 +37,7 @@ const MENU_MARGIN = 8;
 export function ContextMenu({ x, y, onClose, children }: ContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+  const positioned = pos !== null;
 
   useLayoutEffect(() => {
     const menuEl = menuRef.current;
@@ -27,6 +48,15 @@ export function ContextMenu({ x, y, onClose, children }: ContextMenuProps) {
       top: Math.max(MENU_MARGIN, Math.min(y, window.innerHeight - menuHeight - MENU_MARGIN)),
     });
   }, [x, y]);
+
+  useEffect(() => {
+    if (!positioned) return;
+    const previous = document.activeElement;
+    focusFirstMenuItem(menuRef.current);
+    return () => {
+      if (previous instanceof HTMLElement && document.activeElement === document.body) previous.focus();
+    };
+  }, [positioned]);
 
   useEffect(() => {
     const handleMouseDown = (event: MouseEvent) => {
@@ -58,6 +88,7 @@ export function ContextMenu({ x, y, onClose, children }: ContextMenuProps) {
       ref={menuRef}
       className="dropdown-menu context-menu"
       role="menu"
+      onKeyDown={handleMenuNavigation}
       onContextMenu={(event) => {
         // portal 內的 React 事件仍會冒泡到元件樹上層，需阻止以免重新開啟選單
         event.preventDefault();

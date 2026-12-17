@@ -75,7 +75,7 @@ pub(super) fn restart_provider_watchers_after_integration_change(
         external_editor_path: None,
         show_archived: false,
         pinned_projects: Vec::new(),
-        collapsed_worktree_groups: Vec::new(),
+        expanded_worktree_groups: Vec::new(),
         enabled_providers: default_enabled_providers(),
         provider_integrations: Vec::new(),
         default_launcher: None,
