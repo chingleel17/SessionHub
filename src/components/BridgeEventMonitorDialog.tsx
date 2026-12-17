@@ -1,11 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useI18n } from "../i18n/I18nProvider";
-import type { BridgeEventLogEntry } from "../types";
+import type { BridgeEventLog } from "../lib/bridgeEventLog";
 
 type Props = {
-  events: BridgeEventLogEntry[];
+  eventLog: BridgeEventLog;
   onClose: () => void;
-  onClear: () => void;
 };
 
 function statusClass(status: string): string {
@@ -40,8 +39,9 @@ function formatTime(isoOrRaw: string): string {
   }
 }
 
-export function BridgeEventMonitorDialog({ events, onClose, onClear }: Props) {
+export function BridgeEventMonitorDialog({ eventLog, onClose }: Props) {
   const { t } = useI18n();
+  const events = useSyncExternalStore(eventLog.subscribeHistory, eventLog.getHistory);
   const listRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
 
@@ -106,7 +106,7 @@ export function BridgeEventMonitorDialog({ events, onClose, onClear }: Props) {
           <button
             type="button"
             className="ghost-button event-monitor-clear-btn"
-            onClick={onClear}
+            onClick={eventLog.clearHistory}
           >
             {t("eventMonitor.clearButton")}
           </button>

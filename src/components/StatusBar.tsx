@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { useI18n } from "../i18n/I18nProvider";
 import type { MessageKey } from "../locales/zh-TW";
-import type { BridgeEventLogEntry, ProviderQuota, QuotaSnapshot } from "../types";
+import type { ProviderQuota, QuotaSnapshot } from "../types";
+import type { BridgeEventLog } from "../lib/bridgeEventLog";
 import { getProviderAbbr } from "../utils/providerLabel";
 import { localizedWindowLabel } from "../utils/quotaWindowLabel";
 import { compareProviders } from "../utils/providerOrder";
@@ -10,7 +11,7 @@ import { compareProviders } from "../utils/providerOrder";
 import { QuotaOverview } from "./QuotaOverview";
 
 type Props = {
-  lastBridgeEvent: { entry: BridgeEventLogEntry; receivedAt: Date } | null;
+  eventLog: BridgeEventLog;
   onOpenEventMonitor: () => void;
   activeSessions: number;
   waitingSessions: number;
@@ -221,8 +222,45 @@ function QuotaSnapshotChip({
   );
 }
 
+function StatusBarEvent({ eventLog, onOpenEventMonitor }: Pick<Props, "eventLog" | "onOpenEventMonitor">) {
+  const { t } = useI18n();
+  const latest = useSyncExternalStore(eventLog.subscribeLatest, eventLog.getLatest);
+  return (
+    <button
+      type="button"
+      className="global-status-bar-event"
+      onClick={onOpenEventMonitor}
+      title={t("eventMonitor.openButton")}
+    >
+      {latest ? (
+        <>
+          <span className="global-status-bar-time">
+            {latest.receivedAt.toLocaleTimeString("zh-TW", { hour12: false })}
+          </span>
+          <span className="global-status-bar-provider">{latest.entry.provider}</span>
+          <span className="global-status-bar-type">{latest.entry.eventType}</span>
+          <span
+            className="global-status-bar-status-dot"
+            style={{ color: STATUS_COLORS[latest.entry.status] ?? "inherit" }}
+          >
+            ●
+          </span>
+          <span className="global-status-bar-status-label">{latest.entry.status}</span>
+          {latest.entry.cwd ? (
+            <span className="global-status-bar-cwd" title={latest.entry.cwd}>
+              {truncateCwd(latest.entry.cwd)}
+            </span>
+          ) : null}
+        </>
+      ) : (
+        <span className="global-status-bar-no-event">{t("statusBar.noEvent")}</span>
+      )}
+    </button>
+  );
+}
+
 export function StatusBar({
-  lastBridgeEvent,
+  eventLog,
   onOpenEventMonitor,
   activeSessions,
   waitingSessions,
@@ -282,36 +320,7 @@ export function StatusBar({
 
   return (
     <div className="global-status-bar">
-      <button
-        type="button"
-        className="global-status-bar-event"
-        onClick={onOpenEventMonitor}
-        title={t("eventMonitor.openButton")}
-      >
-        {lastBridgeEvent ? (
-          <>
-            <span className="global-status-bar-time">
-              {lastBridgeEvent.receivedAt.toLocaleTimeString("zh-TW", { hour12: false })}
-            </span>
-            <span className="global-status-bar-provider">{lastBridgeEvent.entry.provider}</span>
-            <span className="global-status-bar-type">{lastBridgeEvent.entry.eventType}</span>
-            <span
-              className="global-status-bar-status-dot"
-              style={{ color: STATUS_COLORS[lastBridgeEvent.entry.status] ?? "inherit" }}
-            >
-              ●
-            </span>
-            <span className="global-status-bar-status-label">{lastBridgeEvent.entry.status}</span>
-            {lastBridgeEvent.entry.cwd ? (
-              <span className="global-status-bar-cwd" title={lastBridgeEvent.entry.cwd}>
-                {truncateCwd(lastBridgeEvent.entry.cwd)}
-              </span>
-            ) : null}
-          </>
-        ) : (
-          <span className="global-status-bar-no-event">{t("statusBar.noEvent")}</span>
-        )}
-      </button>
+      <StatusBarEvent eventLog={eventLog} onOpenEventMonitor={onOpenEventMonitor} />
 
       <div className="global-status-bar-counts">
         <span className={`global-status-bar-count${activeSessions === 0 ? " global-status-bar-count--zero" : ""}`}>
