@@ -1060,7 +1060,9 @@ function App() {
   // 才會正常重整 openspec，以真實掃描結果覆蓋樂觀值。
   const openspecOptimisticUntilRef = useRef<number>(0);
   const refreshProjectSpecLayers = useCallback(async (projectDir: string) => {
-    // 先標記所有層過期，僅立即重掃 active；其餘層由相依查詢依序接手。
+    // 進行中的掃描可能早於這次變更，先取消，避免舊結果完成時清除過期標記。
+    await queryClient.cancelQueries({ queryKey: ["project_specs", projectDir] });
+    // 標記所有層過期，僅立即重掃 active；其餘層由相依查詢依序接手。
     await queryClient.invalidateQueries({ queryKey: ["project_specs", projectDir], refetchType: "none" });
     await queryClient.invalidateQueries({ queryKey: ["project_specs", projectDir, "active"], exact: true });
   }, [queryClient]);
@@ -1075,7 +1077,8 @@ function App() {
       planSpecsRefreshTimerRef.current = setTimeout(async () => {
         const suppressOpenspec = Date.now() < openspecOptimisticUntilRef.current;
         await Promise.all([
-          queryClient.invalidateQueries({ queryKey: ["project_plans", projectDir] }),
+          queryClient.cancelQueries({ queryKey: ["project_plans", projectDir] })
+            .then(() => queryClient.invalidateQueries({ queryKey: ["project_plans", projectDir] })),
           ...(!suppressOpenspec
             ? [refreshProjectSpecLayers(projectDir)]
             : []),
@@ -1160,9 +1163,12 @@ function App() {
     [sessionStatsQuery.isLoading, sessionCatalog],
   );
 
+  // 保留專案檔案監聽，其他分頁只標記快取過期，切回時才分層讀取。
+  const plansSpecsActive = Boolean(activeProject?.pathLabel
+    && getProjectSubTabState(activeProject.key).activeSubTab === "plans-specs");
   const sisyphusQuery = useQuery({
     queryKey: ["project_plans", activeProject?.pathLabel ?? ""],
-    enabled: Boolean(activeProject?.pathLabel),
+    enabled: plansSpecsActive,
     queryFn: () => withTimeout(invoke<SisyphusData>("get_project_plans", { projectDir: activeProject?.pathLabel }), PROJECT_SCAN_TIMEOUT_MS, t("plansSpecs.scanTimeout")),
     retry: false,
     staleTime: 30_000,
@@ -1170,7 +1176,7 @@ function App() {
 
   const openspecActiveQuery = useQuery({
     queryKey: ["project_specs", activeProject?.pathLabel ?? "", "active"],
-    enabled: Boolean(activeProject?.pathLabel),
+    enabled: plansSpecsActive,
     queryFn: () => withTimeout(invoke<OpenSpecData>("get_project_specs", { projectDir: activeProject?.pathLabel, section: "active" }), PROJECT_SCAN_TIMEOUT_MS, t("plansSpecs.scanTimeout")),
     retry: false,
     staleTime: 30_000,
@@ -1178,7 +1184,7 @@ function App() {
 
   const openspecSpecsQuery = useQuery({
     queryKey: ["project_specs", activeProject?.pathLabel ?? "", "specs"],
-    enabled: Boolean(activeProject?.pathLabel) && openspecActiveQuery.isSuccess && !openspecActiveQuery.isFetching,
+    enabled: plansSpecsActive && openspecActiveQuery.isSuccess && !openspecActiveQuery.isFetching,
     queryFn: () => withTimeout(invoke<OpenSpecData>("get_project_specs", { projectDir: activeProject?.pathLabel, section: "specs" }), PROJECT_SCAN_TIMEOUT_MS, t("plansSpecs.scanTimeout")),
     retry: false,
     staleTime: 30_000,
@@ -1186,7 +1192,7 @@ function App() {
 
   const openspecArchivedQuery = useQuery({
     queryKey: ["project_specs", activeProject?.pathLabel ?? "", "archived"],
-    enabled: Boolean(activeProject?.pathLabel) && openspecActiveQuery.isSuccess && !openspecActiveQuery.isFetching
+    enabled: plansSpecsActive && openspecActiveQuery.isSuccess && !openspecActiveQuery.isFetching
       && openspecSpecsQuery.isSuccess && !openspecSpecsQuery.isFetching,
     queryFn: () => withTimeout(invoke<OpenSpecData>("get_project_specs", { projectDir: activeProject?.pathLabel, section: "archived" }), PROJECT_SCAN_TIMEOUT_MS, t("plansSpecs.scanTimeout")),
     retry: false,

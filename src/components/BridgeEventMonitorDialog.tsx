@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useI18n } from "../i18n/I18nProvider";
 import type { BridgeEventLog } from "../lib/bridgeEventLog";
+import type { BridgeEventLogEntry } from "../types";
 
 type Props = {
   eventLog: BridgeEventLog;
@@ -31,18 +32,47 @@ function statusKey(status: string): string {
   }
 }
 
-function formatTime(isoOrRaw: string): string {
-  try {
-    return new Date(isoOrRaw).toLocaleTimeString("zh-TW", { hour12: false });
-  } catch {
-    return isoOrRaw;
-  }
-}
+let clock: Intl.DateTimeFormat | undefined;
 
-export function BridgeEventMonitorDialog({ eventLog, onClose }: Props) {
+const EventRow = memo(function EventRow({ entry }: { entry: BridgeEventLogEntry }) {
+  const { t } = useI18n();
+  clock ??= new Intl.DateTimeFormat("zh-TW", { timeStyle: "medium", hour12: false });
+  const date = new Date(entry.timestamp);
+  return (
+    <div className={`event-log-entry event-log-entry--${entry.provider}`}>
+      <span className="event-log-time">{Number.isNaN(date.getTime()) ? entry.timestamp : clock.format(date)}</span>
+      <span className="event-log-provider">{entry.provider}</span>
+      <span className="event-log-type">{entry.eventType}</span>
+      <span className={statusClass(entry.status)}>
+        {t(statusKey(entry.status) as Parameters<typeof t>[0])}
+      </span>
+      {entry.cwd && <span className="event-log-cwd" title={entry.cwd}>{entry.cwd}</span>}
+      {entry.error && <span className="event-log-error" title={entry.error}>⚠ {entry.error}</span>}
+    </div>
+  );
+});
+
+const EventList = memo(function EventList({ eventLog }: Pick<Props, "eventLog">) {
   const { t } = useI18n();
   const events = useSyncExternalStore(eventLog.subscribeHistory, eventLog.getHistory);
   const listRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (listRef.current) listRef.current.scrollTop = 0;
+  }, [events]);
+
+  return (
+    <div className="event-log-list" ref={listRef}>
+      {events.length === 0 ? (
+        <p className="event-log-empty">{t("eventMonitor.noEvents")}</p>
+      ) : (
+        [...events].reverse().map((entry) => <EventRow key={entry.id} entry={entry} />)
+      )}
+    </div>
+  );
+});
+
+export function BridgeEventMonitorDialog({ eventLog, onClose }: Props) {
+  const { t } = useI18n();
   const panelRef = useRef<HTMLDivElement>(null);
 
   // Initial position: centered, slightly upper-middle of viewport
@@ -52,13 +82,6 @@ export function BridgeEventMonitorDialog({ eventLog, onClose }: Props) {
   }));
 
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
-
-  // 新事件到達時捲動到頂部（最新事件在頂）
-  useEffect(() => {
-    if (listRef.current) {
-      listRef.current.scrollTop = 0;
-    }
-  }, [events]);
 
   function onHeaderMouseDown(e: React.MouseEvent<HTMLDivElement>) {
     // 只回應左鍵，且不在按鈕上觸發
@@ -116,32 +139,7 @@ export function BridgeEventMonitorDialog({ eventLog, onClose }: Props) {
         </div>
       </div>
 
-      <div className="event-log-list" ref={listRef}>
-        {events.length === 0 ? (
-          <p className="event-log-empty">{t("eventMonitor.noEvents")}</p>
-        ) : (
-          [...events].reverse().map((entry) => (
-            <div key={entry.id} className={`event-log-entry event-log-entry--${entry.provider}`}>
-              <span className="event-log-time">{formatTime(entry.timestamp)}</span>
-              <span className="event-log-provider">{entry.provider}</span>
-              <span className="event-log-type">{entry.eventType}</span>
-              <span className={statusClass(entry.status)}>
-                {t(statusKey(entry.status) as Parameters<typeof t>[0])}
-              </span>
-              {entry.cwd && (
-                <span className="event-log-cwd" title={entry.cwd}>
-                  {entry.cwd}
-                </span>
-              )}
-              {entry.error && (
-                <span className="event-log-error" title={entry.error}>
-                  ⚠ {entry.error}
-                </span>
-              )}
-            </div>
-          ))
-        )}
-      </div>
+      <EventList eventLog={eventLog} />
     </div>
   );
 }

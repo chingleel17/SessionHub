@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../i18n/I18nProvider";
 import { compareProviders } from "../utils/providerOrder";
 import { DropdownMenu } from "./DropdownMenu";
@@ -152,6 +152,13 @@ type Props = {
   analyticsWorkspace: Omit<UsageAnalyticsViewProps, "fixedCwd" | "hideProjectRanking">;
 };
 
+// 所有卡片共用穩定的事件入口，點擊時仍使用最新分頁及專案的處理函式。
+function useCardAction<Args extends unknown[]>(action: (...args: Args) => void) {
+  const current = useRef(action);
+  useLayoutEffect(() => { current.current = action; }, [action]);
+  return useCallback((...args: Args) => current.current(...args), []);
+}
+
 export function ProjectView({
   project,
   analyticsSource,
@@ -298,6 +305,20 @@ export function ProjectView({
     const nextKeys = openDetailKeys.includes(todosKey) ? openDetailKeys : [...openDetailKeys, todosKey];
     onSubTabStateChange({ openDetailKeys: nextKeys, activeSubTab: todosKey });
     onActivePlanChange(null);
+  };
+
+  const cardActions = {
+    onCopyCommand: useCardAction(onCopyCommand),
+    onEditNotes: useCardAction(onEditNotes),
+    onEditTags: useCardAction(onEditTags),
+    onEditTag: useCardAction(onEditTag),
+    onOpenPlan: useCardAction(handleOpenPlanSubTab),
+    onOpenTodos: useCardAction(handleOpenTodosSubTab),
+    onArchive: useCardAction(onArchive),
+    onUnarchive: useCardAction(onUnarchive),
+    onDelete: useCardAction(onDelete),
+    onResumeSession: useCardAction(onResumeSession),
+    onFocusTerminal: useCardAction(onFocusTerminal),
   };
 
   const handleCloseDetailSubTab = (detailKey: string) => {
@@ -790,24 +811,14 @@ export function ProjectView({
                   <SessionCard
                     key={session.id}
                     session={session}
-                    onCopyCommand={onCopyCommand}
-                    onEditNotes={onEditNotes}
-                    onEditTags={onEditTags}
-                    onEditTag={onEditTag}
-                    onOpenPlan={handleOpenPlanSubTab}
-                    onOpenTodos={handleOpenTodosSubTab}
-                    onArchive={onArchive}
-                    onUnarchive={onUnarchive}
-                    onDelete={onDelete}
+                    {...cardActions}
                     stats={sessionStats[session.sessionDir]}
                     statsLoading={Boolean(sessionStatsLoading[session.sessionDir])}
                     todos={todos}
                     todosLoading={isLoading}
                     activityStatus={activityStatusMap.get(session.id)}
-                    onResumeSession={onResumeSession}
                     isLaunching={launchingTarget === `session:${session.id}`}
                     launchDisabled={launchingTarget !== null}
-                    onFocusTerminal={onFocusTerminal}
                   />
                 );
               })}

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import { useI18n } from "../i18n/I18nProvider";
 import type {
   SessionActivityStatus,
@@ -52,7 +52,7 @@ function supportsSessionCommandCopy(provider: string): boolean {
   return ["copilot", "opencode", "codex", "claude"].includes(provider);
 }
 
-export function SessionCard({
+export const SessionCard = memo(function SessionCard({
   session,
   onCopyCommand,
   onEditNotes,
@@ -272,4 +272,4 @@ export function SessionCard({
       ) : null}
     </article>
   );
-}
+});

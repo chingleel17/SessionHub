@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC } from "@tauri-apps/api/mocks";
@@ -19,6 +19,7 @@ test("App 離線路由：首頁不讀 TODO、只讀當頁，Bridge 紀錄與 Ses
   }));
   const client = createAppQueryClient();
   const todoReads: string[] = [];
+  const projectReads: string[] = [];
   const originalSanitize = DOMPurify.sanitize;
   let scans = 0;
   const settle = () => act(async () => { await Bun.sleep(10); });
@@ -35,8 +36,12 @@ test("App 離線路由：首頁不讀 TODO、只讀當頁，Bridge 紀錄與 Ses
           case "get_sessions":
             scans++;
             return { sessions, analyticsRevision: scans, failedProviders: [], hasSnapshot: true };
-          case "get_project_plans": return { plans: [] };
-          case "get_project_specs": return fixture.specs;
+          case "get_project_plans":
+            projectReads.push("plans");
+            return { plans: [], notepads: [], draftFiles: [] };
+          case "get_project_specs":
+            projectReads.push((args as { section: string }).section);
+            return fixture.specs;
           case "get_all_session_stats": return {};
           case "get_provider_quota":
           case "get_quota_snapshots":
@@ -68,6 +73,7 @@ test("App 離線路由：首頁不讀 TODO、只讀當頁，Bridge 紀錄與 Ses
       await settle();
       expect(todoReads).toHaveLength(40);
       expect(new Set(todoReads).size).toBe(40);
+      expect(projectReads).toEqual([]);
 
       const scansBeforeBridge = scans;
       await act(async () => {
@@ -78,6 +84,42 @@ test("App 離線路由：首頁不讀 TODO、只讀當頁，Bridge 紀錄與 Ses
       expect(container.querySelector(".global-status-bar-type")?.textContent).toBe("synthetic-only");
       expect(scans).toBe(scansBeforeBridge);
       expect(todoReads).toHaveLength(40);
+
+      // 開啟無關的對話框時，不應重新格式化當頁 20 張卡片的日期。
+      await settle();
+      const formats = spyOn(Date.prototype, "toLocaleString");
+      try {
+        await act(async () => container.querySelector<HTMLButtonElement>(".global-status-bar-event")!.click());
+        expect(container.querySelector(".event-log-type")?.textContent).toBe("synthetic-only");
+        expect(formats.mock.calls.filter(([, options]) => options?.year === "numeric")).toHaveLength(0);
+      } finally {
+        formats.mockRestore();
+      }
+      await act(async () => container.querySelector<HTMLButtonElement>(".event-monitor-header-actions button:last-child")!.click());
+
+      const selectTab = async (index: number) => {
+        await act(async () => container.querySelectorAll<HTMLButtonElement>(".sub-tab-item")[index].click());
+        for (let i = 0; i < 3; i++) await settle();
+      };
+      await selectTab(1);
+      expect(projectReads).toEqual(["plans", "active", "specs", "archived"]);
+      await selectTab(0);
+      projectReads.length = 0;
+      await act(async () => {
+        await emit("project-files-changed", project);
+        await Bun.sleep(130);
+      });
+      expect(projectReads).toEqual([]);
+      await selectTab(1);
+      expect(projectReads).toEqual(["plans", "active", "specs", "archived"]);
+
+      // 卡片略過重繪後，點擊仍須使用最新的分頁狀態，不能蓋掉先前開啟的詳情。
+      for (const index of [0, 1]) {
+        await selectTab(0);
+        await act(async () => container.querySelectorAll<HTMLButtonElement>(".stats-badge-todo-summary")[index].click());
+        await settle();
+        expect(container.querySelectorAll(".sub-tab-item--closeable")).toHaveLength(index + 1);
+      }
 
       await act(async () => { await emit("copilot-sessions-updated"); });
       await settle();

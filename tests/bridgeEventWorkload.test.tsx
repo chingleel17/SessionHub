@@ -103,7 +103,14 @@ test("Bridge：閉合與開啟時的批次通知、渲染隔離、上限、清�
       const before = { ...updates };
       expect(monitorSubscriptions).toBe(0);
 
-      for (let id = 1; id <= 120; id++) log.enqueue(entry(id));
+      let historyTimeReads = 0;
+      for (let id = 1; id <= 120; id++) {
+        const event = entry(id);
+        log.enqueue({
+          ...event,
+          get timestamp() { historyTimeReads++; return event.timestamp; },
+        });
+      }
       await advance(199);
       expect(updates).toEqual(before);
       await advance(1);
@@ -114,14 +121,17 @@ test("Bridge：閉合與開啟時的批次通知、渲染隔離、上限、清�
       expect([updates.root - before.root, updates.project - before.project]).toEqual([0, 0]);
       console.log("[Bridge closed] events=120 batches=1 latest=1 history=0 root/project renders=1/1→0/0");
 
+      expect(historyTimeReads).toBe(0);
       await click(".global-status-bar-event");
       expect(monitorSubscriptions).toBe(1);
       expect(rows()).toEqual(Array.from({ length: 100 }, (_, index) => `synthetic-${120 - index}`));
+      expect(historyTimeReads).toBe(100);
       const opened = { ...updates };
       log.enqueue(entry(121));
       log.enqueue(entry(122));
       await advance(200);
       expect(rows().slice(0, 2)).toEqual(["synthetic-122", "synthetic-121"]);
+      expect(historyTimeReads).toBe(100);
       expect(rows()).toHaveLength(100);
       expect(updates.history - opened.history).toBe(1);
       expect(updates.latest - opened.latest).toBe(1);
