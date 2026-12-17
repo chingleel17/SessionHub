@@ -605,13 +605,15 @@ export function ProjectView({
                 {launchingTarget === `project:${project.key}` ? t("project.actions.openingProject") : t("project.actions.openProject")}
               </Button>
               <DropdownMenu
-                trigger={({ ref, onClick }) => (
+                trigger={({ ref, onClick, open }) => (
                   <button
                     ref={ref}
                     type="button"
                     className="icon-button"
                     title={t("session.actions.chooseTool")}
                     aria-label={t("session.actions.chooseTool")}
+                    aria-haspopup="menu"
+                    aria-expanded={open}
                     disabled={launchingTarget !== null}
                     onClick={onClick}
                   >
@@ -625,6 +627,7 @@ export function ProjectView({
                     <button
                       key={opt.type}
                       type="button"
+                      role="menuitem"
                       className={`dropdown-menu-item${defaultLauncher === opt.type ? " dropdown-menu-item--default" : ""}`}
                       disabled={!available || launchingTarget !== null}
                       onClick={() => { onOpenProjectInTool(project, opt.type); close(); }}

@@ -24,19 +24,21 @@ export function EditDialog({ dialog, onCancel, onConfirm }: Props) {
   }, [dialog.initialValue]);
 
   return (
-    <Modal panelClassName="edit-dialog" ariaLabel={dialog.title}>
+    <Modal panelClassName="edit-dialog" ariaLabel={dialog.title} onClose={onCancel}>
         <h3>{dialog.title}</h3>
         <p>{dialog.message}</p>
         <div className="dialog-form">
           {dialog.multiline ? (
             <textarea
               className="dialog-input dialog-input-multiline"
+              data-dialog-autofocus
               value={value}
               onChange={(event) => setValue(event.currentTarget.value)}
             />
           ) : (
             <input
               className="dialog-input"
+              data-dialog-autofocus
               value={value}
               onChange={(event) => setValue(event.currentTarget.value)}
             />

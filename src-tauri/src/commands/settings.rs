@@ -95,10 +95,10 @@ pub async fn get_settings() -> Result<AppSettings, String> {
 pub async fn save_sidebar_preferences(
     app: tauri::AppHandle,
     pinned_projects: Option<Vec<String>>,
-    collapsed_worktree_groups: Option<Vec<String>>,
+    expanded_worktree_groups: Option<Vec<String>>,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        save_sidebar_preferences_command_internal(&app, pinned_projects, collapsed_worktree_groups)
+        save_sidebar_preferences_command_internal(&app, pinned_projects, expanded_worktree_groups)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -107,10 +107,10 @@ pub async fn save_sidebar_preferences(
 fn save_sidebar_preferences_command_internal(
     app: &tauri::AppHandle,
     pinned_projects: Option<Vec<String>>,
-    collapsed_worktree_groups: Option<Vec<String>>,
+    expanded_worktree_groups: Option<Vec<String>>,
 ) -> Result<(), String> {
     let refresh_feed = pinned_projects.is_some();
-    crate::settings::save_sidebar_preferences_internal(pinned_projects, collapsed_worktree_groups)?;
+    crate::settings::save_sidebar_preferences_internal(pinned_projects, expanded_worktree_groups)?;
     if refresh_feed {
         app.state::<super::openspec_snapshot::OpenSpecFeed>()
             .refresh();

@@ -1,11 +1,11 @@
 ---
 name: sessionhub-minimal-ui
-description: SessionHub 專屬的 Minimal UI 設計系統。當你要在 SessionHub 專案中新增或重構任何前端頁面、view、元件、對話框、面板，或調整 CSS / 樣式 / 配色 / 版面時，務必先套用這套設計語言——即使使用者沒有明說「設計」或「minimal」。涵蓋 design token（圓角/邊框/陰影/色彩/漸層/動畫/scrollbar）、冷灰中性配色、去卡片版面原則、收折分區標題行整合、tab/button/list/modal/glass 元件範式。凡碰到 src/App.css、src/styles/themes/*.css、或 src/components/*.tsx 的視覺呈現，都應參照本 skill 以維持全站一致。
+description: SessionHub 的 C2 Minimal UI 設計系統。新增或修改 SessionHub 前端頁面、元件、對話框、主題 CSS 或版面時使用。涵蓋深淺主題、側欄與工作樹、首頁統計與分段控制器、跨頁的分頁／清單／表單／浮層，以及 Windows WebView2 驗收。
 ---
 
 # SessionHub Minimal UI 設計系統
 
-這套設計語言是 SessionHub 從「傳統管理後台」重構為「專業開發者工具 / AI Agent Workspace」的成果。目標視覺參考 **Linear / Raycast / Arc / Vercel Dashboard / Notion**，而非 Discord / Jira / Azure Portal。
+以經核准的 [C2 首頁原圖](../../../openspec/changes/adopt-c2-visual-design/c2.png) 為淺色視覺基準，深色與其他頁面沿用相同層級。對照導覽、摘要、內容、操作的相對位置與密度；圖片中的示意資料和 macOS 視窗按鈕不屬於產品需求，保留 Windows 原生視窗與既有操作。
 
 核心優先序（衝突時據此取捨）：
 
@@ -17,7 +17,7 @@ description: SessionHub 專屬的 Minimal UI 設計系統。當你要在 Session
 
 1. **靠留白、字級、背景色差建立層級——不是靠邊框和卡片。** 傳統後台每個區塊都框起來，資訊被切碎、視覺疲勞。這裡反過來：預設無框，只有真正需要聚焦或浮起來的東西才有邊界。
 2. **冷灰中性是基調，藍是點綴。** 整個畫布是極淡的冷灰漸層光暈（Linear/Vercel 調），品牌藍 `#2563EB` 只出現在互動與強調元件（primary 按鈕、active tab 底線、hover）。文字也去藍味，用冷灰。
-3. **玻璃感是點綴，不是主體。** 只有浮層（modal / dropdown / floating panel / context menu）用 glassmorphism。Sidebar、card、整頁背景一律不玻璃化。
+3. **區分導覽材質與浮層。** 側欄與應用程式內的標題列以低飽和、較輕的毛玻璃分隔工作畫布；浮層可用較強的毛玻璃。先提供同主題的不透明替代色，僅在支援模糊且使用者未要求減少透明效果時啟用。卡片及整頁背景維持不透明。
 4. **動效克制。** 150–250ms `ease-out`，用於 hover / tab 切換 / 展開 / modal。不彈跳、不華麗轉場，且尊重 `prefers-reduced-motion`。
 
 ## 硬性規範（這些是已定案的，照做以維持一致）
@@ -38,7 +38,7 @@ description: SessionHub 專屬的 Minimal UI 設計系統。當你要在 Session
 - **容器**（清單、表格、分組、內容區、側欄）：移除 `border` + `border-radius` + `box-shadow` + 背景色塊，改**透明 + 留白 + 極淡 hairline**。
 - **列/項目**（session、skill、command、server）：不要每個框起來。改 **row + hover 柔和背景切換**（`var(--color-action-primary-subtle-bg)` 或極淡白/黑），列間用 `border-bottom` hairline 或純靠 hover 區分。對標 GitHub / Linear Issues。
 - **分組**（如「專案」「全域」）：不用卡片包，改**標題 + hairline 分界 + 內容**。
-- **例外——保留卡片的只有**：modal / dropdown / floating panel / context menu（浮層本該有邊界）。
+- **C2 例外**：首頁統計摘要與看板專案群組可保留輕量表面。統計卡以低彩度區分指標，數字優先於標籤；看板欄用留白分隔，Session 列維持平面。Modal、Dropdown、Floating Panel、Context Menu 可保留獨立邊界。
 
 **深色主題陷阱**：去卡片時最常見的 bug 是硬編碼淺色（`rgba(255,255,255,0.x)`、淺色漸層）在深色下露出白底。**一律用主題 token**，並在深色下實測。若某元件靠 `[data-theme="dark"]` 覆寫才不露白，優先改成 light 基底就用 token（讓深色自動吃 dark token），而非兩邊各維護一份。
 
@@ -53,11 +53,14 @@ SessionHub 的分區（Agents / MCP 的「專案」「全域」）採一個特�
 
 ## 套用流程（新頁面或重構既有頁面）
 
-1. **讀 token**：需要具體值時看 `references/tokens.md`，但寫 CSS 時一律引用變數。
-2. **判斷卡片政策**：這個容器是「內容」還是「浮層」？內容→去卡片；浮層→保留邊界。參考「去卡片原則」。
-3. **套元件範式**：tab、button、list、modal、glass 的標準寫法見 `references/patterns.md`。
-4. **雙主題實測**：light 與 dark 都看過，特別檢查深色是否露白、對比是否足夠、hover/active 是否正確。
-5. **動效與可及性**：互動加 `--motion-*` 過場；確認 `prefers-reduced-motion` 不被破壞。
+1. **讀 [tokens.md](references/tokens.md)**：使用語意變數，確認淺色與深色都定義。頁標題、分區標題、次要文字及內容留白沿用共用層級。
+2. **讀 [patterns.md](references/patterns.md)**：依用途套用一般平面列表、首頁摘要／看板、側欄、分頁或浮層範式。
+3. **驗證互動與版面**：檢查懸停、鍵盤焦點、選取、停用是否可區分。依參考文件在 Windows WebView2 驗證深淺色、中英文、寬窄版、文字放大、減少動態與不透明替代色。
+
+## 首頁與側欄
+
+- **首頁**：寬版統計在左；右側上排「看板／清單」、下排「本週／本月」，兩排等寬等高，每段各佔一半。空間不足時整組置於統計上方靠右。兩排各有可存取名稱與選取狀態，視圖變更保留週期及分析面板資料，週期變更保留視圖。
+- **側欄**：父專案依正規化路徑選擇柔和彩色字母圖示；排序、重啟、切換分支時保持穩定。展開側欄時，子列只顯示縮排、較小且較淡的分支名稱；收起時保留圖示導覽。選取列用藍底與高對比文字，保留整組釘選、排序、收折與調寬。
 
 ## 元件範式速查
 
@@ -70,5 +73,5 @@ SessionHub 的分區（Agents / MCP 的「專案」「全域」）採一個特�
 
 ## 參考檔案
 
-- `references/tokens.md` — 完整 design token 表（light + dark 所有值，含用途與禁用項）。碰配色/尺寸時查這裡。
-- `references/patterns.md` — 元件與版面範式的實際 CSS/JSX 寫法（tab、button、list、modal、glass、去卡片、收折標題行、scrollbar）。寫元件時查這裡。
+- [tokens.md](references/tokens.md) — 主題變數、導覽材質、統計與字母色票。
+- [patterns.md](references/patterns.md) — 元件範式、C2 版面、分段控制器與雙主題驗收範例。

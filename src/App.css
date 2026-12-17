@@ -55,7 +55,7 @@ input[type="checkbox"] {
   cursor: pointer;
 }
 .ui-button--primary {
-  background: var(--color-action-primary);
+  background: var(--color-selection-bg);
   color: var(--color-action-primary-text);
 }
 .ui-button--secondary {
@@ -73,7 +73,7 @@ input[type="checkbox"] {
 }
 .ui-button--primary:hover:not(:disabled),
 .primary-button:hover:not(:disabled) {
-  background: var(--color-action-primary-hover);
+  background: var(--color-selection-hover);
   color: var(--color-action-primary-text);
 }
 .ui-button--danger:hover:not(:disabled),
@@ -111,7 +111,12 @@ input[type="checkbox"] {
 .ghost-button:focus-visible,
 .primary-button:focus-visible,
 .danger-button:focus-visible {
-  outline: 2px solid var(--color-action-primary);
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+:where(button, input, select, textarea, summary):focus-visible {
+  outline: 2px solid var(--color-focus-ring);
   outline-offset: 2px;
 }
 .ui-button-spinner {
@@ -318,8 +323,7 @@ input[type="checkbox"]:focus-visible {
 .session-card:focus-within .session-action-button:disabled {
   opacity: 0.48;
 }
-.ui-icon-button[title]:hover::after,
-.ui-icon-button[title]:focus-visible::after {
+.ui-icon-button[title]:where(:not(.sidebar-worktree-toggle)):is(:hover, :focus-visible)::after {
   content: attr(title);
   position: absolute;
   bottom: calc(100% + 6px);
@@ -352,6 +356,13 @@ input[type="checkbox"]:focus-visible {
   .project-picker-close,
   .sidebar-icon-button,
   .sidebar-realtime-label,
+  .sidebar-link,
+  .sidebar-worktree-toggle svg,
+  .dashboard-segment-group > button,
+  .kanban-column-resizer,
+  .sub-tab-item,
+  .agents-link-button,
+  .global-status-bar-event,
   .sidebar-link > span:not(.sidebar-link-icon) {
     transition: none;
   }
@@ -1450,8 +1461,8 @@ textarea {
   overflow: visible;
   z-index: 2;
   padding: 24px 14px 12px;
-  background: linear-gradient(180deg, #f9fbff 0%, #eef3fb 100%);
-  background: var(--color-surface-sidebar);
+  --navigation-bg: var(--color-navigation-sidebar);
+  --navigation-glass: var(--color-navigation-sidebar-glass);
   border-right: 1px solid var(--color-border-subtle);
 }
 
@@ -1475,7 +1486,7 @@ textarea {
 .sidebar-brand-icon {
   width: 52px;
   height: 52px;
-  border-radius: 16px;
+  border-radius: var(--radius-card);
   flex-shrink: 0;
   object-fit: cover;
 }
@@ -1494,7 +1505,7 @@ textarea {
   order: 2;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--space-compact);
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -1531,16 +1542,18 @@ textarea {
   display: flex;
   align-items: center;
   gap: 12px;
-  min-height: 44px;
+  min-height: 2.625rem;
   /* margin-left 2 + padding 12 維持 icon 軸 x=40，並讓收折時 52px 內容寬有 1px 餘裕不被右邊框裁切 */
   margin-left: 2px;
   padding: 0 12px;
   border: 1px solid transparent;
-  border-radius: 14px;
+  border-radius: var(--radius-button);
   background: transparent;
   color: var(--color-text-secondary);
   cursor: pointer;
   text-align: left;
+  /* 切換頁面時，選取底色與文字必須在同一幀更新。 */
+  transition: none;
 }
 
 .sidebar-link > span:not(.sidebar-link-icon) {
@@ -1551,10 +1564,32 @@ textarea {
     width var(--motion-fast) var(--motion-ease);
 }
 
-.sidebar-link.active {
-  border-color: var(--color-action-primary-subtle-border);
+.sidebar-link:hover {
   background: var(--color-action-primary-subtle-bg);
   color: var(--color-text-primary);
+}
+
+.sidebar-link.active {
+  background: var(--color-selection-bg);
+  color: var(--color-action-primary-text);
+}
+
+.sidebar-link.active:hover {
+  background: var(--color-selection-hover);
+}
+
+.sidebar-link.active :is(.sidebar-link-icon:not(.sidebar-pinned-initial), .sidebar-pinned-item-label, .sidebar-branch-label) {
+  color: inherit;
+}
+
+.sidebar-link:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: -2px;
+}
+
+/* 供已選取的導覽列使用，避免焦點線與藍底融在一起。 */
+.sidebar-link.active:focus-visible {
+  outline-color: var(--color-action-primary-text);
 }
 
 .sidebar-section {
@@ -1731,9 +1766,30 @@ textarea {
   display: flex;
   align-items: flex-start;
   justify-content: flex-start;
-  gap: 12px;
-  padding: 12px 12px 0;
-  min-height: 80px;
+  gap: var(--space-section);
+  padding: var(--space-section) var(--space-workspace) var(--space-compact);
+  border-bottom: 1px solid var(--color-border-subtle);
+  --navigation-bg: var(--color-navigation-header);
+  --navigation-glass: var(--color-navigation-header-glass);
+}
+
+.sidebar,
+.workspace-header {
+  background: var(--navigation-bg);
+}
+
+@supports (backdrop-filter: blur(1px)) {
+  @media (prefers-reduced-transparency: no-preference) {
+    .sidebar,
+    .workspace-header {
+      background: var(--navigation-glass);
+      backdrop-filter: blur(var(--navigation-blur));
+    }
+  }
+}
+
+.workspace-header > div {
+  min-width: 0;
 }
 
 .workspace-title-row {
@@ -1761,7 +1817,7 @@ textarea {
   overflow-y: auto;
   overscroll-behavior: contain;
   overflow-x: hidden;
-  padding: 12px;
+  padding: var(--space-section) var(--space-workspace);
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
@@ -1770,19 +1826,21 @@ textarea {
 }
 
 .workspace-title {
-  margin: 0 0 6px;
-  font-size: 28px;
+  margin: 0;
+  font-size: var(--font-size-page-title);
+  line-height: 1.2;
+  overflow-wrap: anywhere;
 }
 
 .workspace-subtitle {
-  margin: 0;
+  margin: 0.25rem 0 0;
   color: var(--color-text-secondary);
   line-height: 1.6;
-  font-size: 0.72rem;
+  font-size: var(--font-size-meta);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 500px;
+  max-width: min(100%, 40rem);
 }
 
 .topbar-actions {
@@ -1988,24 +2046,69 @@ textarea {
   box-shadow: inset 0 -2px 0 var(--color-action-primary);
 }
 
-.sidebar-worktree-children {
-  margin-inline-start: 12px;
-  padding-inline-start: 10px;
-  border-inline-start: 1px solid var(--color-border-subtle);
+.app-shell:not(.sidebar-collapsed) .sidebar-worktree-child {
+  position: relative;
+  padding-inline-start: 52px;
+}
+
+.app-shell:not(.sidebar-collapsed) .sidebar-worktree-child::before,
+.app-shell:not(.sidebar-collapsed) .sidebar-worktree-child:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  inset-inline-start: 36px;
+  top: 0;
+  height: 50%;
+  border-inline-start: 1px solid var(--color-tree-selected-border);
+  pointer-events: none;
+}
+
+.app-shell:not(.sidebar-collapsed) .sidebar-worktree-child::before {
+  width: 12px;
+  border-bottom: 1px solid var(--color-tree-selected-border);
+  border-end-start-radius: 6px;
+}
+
+.app-shell:not(.sidebar-collapsed) .sidebar-worktree-child:not(:last-child)::after {
+  height: 100%;
 }
 
 .app-shell:not(.sidebar-collapsed) .sidebar-worktree-child > .sidebar-link {
   margin-inline-start: 0;
-  padding-inline-start: 0;
+  padding-inline-start: 8px;
 }
 
 .app-shell:not(.sidebar-collapsed) .sidebar-worktree-parent {
   column-gap: 1px;
 }
 
-.app-shell:not(.sidebar-collapsed) .sidebar-worktree-toggle + .sidebar-link {
-  margin-inline-start: 0;
-  padding-inline-start: 0;
+.app-shell:not(.sidebar-collapsed) .sidebar-worktree-parent:has(> .sidebar-worktree-toggle) > .sidebar-link {
+  /* 重新分配原有的 12 + 12 + 12px 留白，保留一般專案列的文字寬度。 */
+  padding-inline: 8px 24px;
+  gap: 4px;
+}
+
+.app-shell:not(.sidebar-collapsed) .sidebar-worktree-toggle.ui-icon-button {
+  /* 覆在列內右側，抵銷按鈕寬度與父列的 1px gap，保留獨立鍵盤操作。 */
+  position: relative;
+  margin-inline-start: -25px;
+}
+
+.app-shell:not(.sidebar-collapsed) .sidebar-link.active + .sidebar-worktree-toggle {
+  color: var(--color-action-primary-text);
+}
+
+.app-shell:not(.sidebar-collapsed) .sidebar-link:not(.active):has(+ .sidebar-worktree-toggle:hover) {
+  background: var(--color-action-primary-subtle-bg);
+}
+
+.app-shell:not(.sidebar-collapsed) .sidebar-link.active:has(+ .sidebar-worktree-toggle:hover) {
+  background: var(--color-selection-hover);
+}
+
+@media (hover: hover) {
+  .sidebar-worktree-parent:not(:hover):not(:has(:focus-visible)) > .sidebar-worktree-toggle[aria-expanded="false"] {
+    opacity: 0;
+  }
 }
 
 .sidebar-worktree-parent .sidebar-pinned-item-label {
@@ -2019,7 +2122,7 @@ textarea {
   font-weight: 400;
 }
 
-.sidebar-worktree-child > .sidebar-link:is(:hover, .active, :focus-visible) .sidebar-pinned-item-label {
+.sidebar-worktree-child > .sidebar-link:not(.active):is(:hover, :focus-visible) .sidebar-pinned-item-label {
   color: var(--color-text-primary);
 }
 
@@ -2208,7 +2311,6 @@ textarea {
 
 /* ─── Tabbar (removed, kept for sub-tab compatibility) ─────────────────────── */
 
-.dashboard-layout,
 .project-page {
   display: grid;
   gap: 6px;
@@ -2271,39 +2373,6 @@ textarea {
   margin: 0 4px;
 }
 
-.period-toggle {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 6px 8px;
-  flex-shrink: 0;
-}
-
-.period-toggle-btn {
-  padding: 3px 10px;
-  border-radius: 6px;
-  border: 1px solid var(--color-border);
-  background: transparent;
-  color: var(--color-text-secondary);
-  font-size: 11px;
-  cursor: pointer;
-  white-space: nowrap;
-  transition:
-    background 0.15s,
-    color 0.15s;
-}
-
-.period-toggle-btn:hover {
-  background: var(--color-surface-hover);
-  color: var(--color-text-primary);
-}
-
-.period-toggle-btn.active {
-  background: #2563eb;
-  color: #fff;
-  border-color: #2563eb;
-}
-
 .stats-grid-project {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
@@ -2331,7 +2400,7 @@ textarea {
 
 .settings-layout {
   display: grid;
-  gap: 24px;
+  gap: var(--space-workspace);
   grid-template-columns: minmax(280px, 0.95fr) minmax(0, 1.55fr);
   align-items: start;
 }
@@ -2350,7 +2419,7 @@ textarea {
 
 .settings-layout-column {
   display: grid;
-  gap: 24px;
+  gap: var(--space-workspace);
   align-content: start;
   min-width: 0;
 }
@@ -2380,8 +2449,8 @@ textarea {
 
 .info-card h2,
 .info-card h3 {
-  margin: 0 0 12px;
-  font-size: 18px;
+  margin: 0 0 var(--space-compact);
+  font-size: var(--font-size-section);
 }
 
 .info-card ul {
@@ -2398,13 +2467,13 @@ textarea {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 16px;
+  gap: var(--space-section);
+  margin-bottom: var(--space-section);
 }
 
 .section-heading span {
   color: var(--color-text-secondary);
-  font-size: 13px;
+  font-size: var(--font-size-meta);
 }
 
 .project-list {
@@ -2423,9 +2492,8 @@ textarea {
 .sticky-project-shell {
   position: relative;
   display: grid;
-  gap: 8px;
-  padding: 8px 12px 10px;
-  border-radius: var(--radius-card);
+  gap: var(--space-compact);
+  padding: var(--space-compact) 0;
   isolation: isolate;
 }
 
@@ -2434,10 +2502,8 @@ textarea {
   position: absolute;
   inset: 0;
   z-index: -1;
-  border-radius: inherit;
-  border: 1px solid var(--color-border-subtle);
+  border-bottom: 1px solid var(--color-border-subtle);
   background: var(--color-surface-app);
-  box-shadow: var(--shadow-panel);
 }
 
 .sticky-filter-header {
@@ -3646,18 +3712,14 @@ html.embedded-quota-view .quota-overlay-no-drag {
 
 .session-card {
   display: grid;
-  gap: 16px;
-  padding: 20px 24px;
+  gap: var(--space-section);
+  padding: var(--space-section);
   background: var(--color-surface-panel);
   border: 1px solid var(--color-border-subtle);
   border-radius: var(--radius-card);
-  box-shadow: var(--shadow-panel);
-  transition:
-    border-color var(--motion-fast) var(--motion-ease),
-    background var(--motion-fast) var(--motion-ease);
 }
 
-.session-card:hover {
+.session-card:is(:hover, :focus-within) {
   border-color: var(--color-action-primary-subtle-border);
 }
 
@@ -4274,20 +4336,23 @@ html.embedded-quota-view .quota-overlay-no-drag {
 
 .dialog-card {
   width: min(480px, 100%);
-  padding: 24px;
+  max-height: calc(100dvh - 3rem);
+  overflow: auto;
+  padding: var(--space-workspace);
   border: 1px solid var(--color-border-subtle);
   border-radius: var(--radius-modal);
-  background: var(--glass-bg);
-  backdrop-filter: blur(var(--glass-blur));
-  -webkit-backdrop-filter: blur(var(--glass-blur));
+  background: var(--color-surface-panel);
   box-shadow: var(--shadow-float);
 }
 
 /* 不透明變體：內容較密集（表單、長文字）的對話框，毛玻璃透明度會影響可讀性時使用 */
-.dialog-card--solid {
-  background: var(--color-surface-panel);
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
+@supports (backdrop-filter: blur(1px)) {
+  @media (prefers-reduced-transparency: no-preference) {
+    :is(.dialog-card:not(.dialog-card--solid), .dropdown-menu, .global-status-bar-quota-popup) {
+      background: var(--glass-bg);
+      backdrop-filter: blur(var(--glass-blur));
+    }
+  }
 }
 
 .project-picker-dialog {
@@ -4467,6 +4532,7 @@ html.embedded-quota-view .quota-overlay-no-drag {
 
 .dialog-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 10px;
   margin-top: 20px;
@@ -4478,7 +4544,7 @@ html.embedded-quota-view .quota-overlay-no-drag {
   padding: 0 16px;
   border: 1px solid transparent;
   border-radius: var(--radius-button);
-  background: var(--color-action-primary);
+  background: var(--color-selection-bg);
   color: var(--color-action-primary-text);
   cursor: pointer;
 }
@@ -4785,12 +4851,6 @@ html.embedded-quota-view .quota-overlay-no-drag {
   padding-right: 0;
 }
 
-.sidebar-collapsed .sidebar-worktree-children {
-  margin-inline-start: 0;
-  padding-inline-start: 0;
-  border-inline-start: 0;
-}
-
 .sidebar-collapsed .sidebar-worktree-tree > :first-child {
   position: relative;
 }
@@ -4798,7 +4858,7 @@ html.embedded-quota-view .quota-overlay-no-drag {
 .sidebar-collapsed .sidebar-worktree-toggle.ui-icon-button {
   position: absolute;
   z-index: 1;
-  inset-inline-start: 0;
+  inset-inline-end: 0;
   top: 0;
   width: 18px;
   height: 18px;
@@ -5385,13 +5445,33 @@ html.embedded-quota-view .quota-overlay-no-drag {
   align-items: center;
   justify-content: center;
   width: 24px;
-  height: 20px;
-  border-radius: 6px;
-  background: var(--color-surface-accent);
-  color: var(--color-text-primary);
+  height: 24px;
+  border-radius: var(--radius-button);
+  background: var(--initial-bg);
+  color: var(--initial-text);
   font-size: 11px;
   font-weight: 700;
   flex-shrink: 0;
+}
+
+.sidebar-pinned-initial[data-tone="blue"] {
+  --initial-bg: var(--color-initial-blue-bg);
+  --initial-text: var(--color-initial-blue-text);
+}
+
+.sidebar-pinned-initial[data-tone="green"] {
+  --initial-bg: var(--color-initial-green-bg);
+  --initial-text: var(--color-initial-green-text);
+}
+
+.sidebar-pinned-initial[data-tone="peach"] {
+  --initial-bg: var(--color-initial-peach-bg);
+  --initial-text: var(--color-initial-peach-text);
+}
+
+.sidebar-pinned-initial[data-tone="violet"] {
+  --initial-bg: var(--color-initial-violet-bg);
+  --initial-text: var(--color-initial-violet-text);
 }
 
 /* 釘選項目在首字母 icon 右上角的 pin 小徽章 */
@@ -5402,7 +5482,7 @@ html.embedded-quota-view .quota-overlay-no-drag {
   display: inline-flex;
   padding: 1px;
   border-radius: 999px;
-  background: var(--color-surface-sidebar);
+  background: var(--color-navigation-sidebar);
   color: var(--color-text-secondary);
 }
 
@@ -5476,7 +5556,7 @@ html.embedded-quota-view .quota-overlay-no-drag {
 .sub-tab-item {
   display: inline-flex;
   align-items: center;
-  min-height: 36px;
+  min-height: 2.25rem;
   padding: 0 14px;
   border: none;
   border-bottom: 2px solid transparent;
@@ -5673,26 +5753,29 @@ html.embedded-quota-view .quota-overlay-no-drag {
   transform: rotate(90deg);
 }
 
-/* ── Dashboard controls rows ──────────────────── */
-.dashboard-controls-row {
-  display: flex;
-  align-items: center;
-  padding: 10px 16px 4px;
-  gap: 8px;
-}
-.dashboard-period-row {
-  display: flex;
-  align-items: center;
-  padding: 2px 16px 8px;
-  gap: 8px;
+.analytics-panel {
+  padding: var(--space-section) 0;
+  border-top: 1px solid var(--color-border-subtle);
+  background: transparent;
 }
 
-.analytics-panel {
-  margin-top: 20px;
-  padding: 16px 0;
-  border-top: 1px solid var(--color-border-subtle);
-  border-bottom: 1px solid var(--color-border-subtle);
-  background: transparent;
+.sub-tab-item:focus-visible,
+.sub-tab-label:focus-visible,
+.dashboard-segment-group > button:focus-visible,
+.kanban-project-card-header:focus-visible,
+.dropdown-menu-item:focus-visible,
+.global-status-bar-event:focus-visible,
+.global-status-bar-quota-trigger:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: -2px;
+}
+
+.dashboard-segment-group > button[aria-pressed="true"]:focus-visible {
+  outline-color: var(--color-action-primary-text);
+}
+
+.analytics-panel-header {
+  flex-wrap: wrap;
 }
 
 .analytics-panel-header,
@@ -5706,6 +5789,7 @@ html.embedded-quota-view .quota-overlay-no-drag {
 .analytics-panel-header h3,
 .chart-card-header h4 {
   margin: 0;
+  font-size: var(--font-size-section);
 }
 
 .analytics-panel-header p {
@@ -5908,14 +5992,15 @@ html.embedded-quota-view .quota-overlay-no-drag {
 }
 
 /* ── Kanban board ─────────────────────────────── */
+.kanban-scroll {
+  min-width: 0;
+  overflow-x: auto;
+  padding-block: 2px var(--space-compact);
+}
+
 .kanban-board {
   display: flex;
-  gap: 0;
-  width: 100%;
-  max-width: 100%;
-  overflow-x: hidden;
-  flex: 1;
-  min-height: 0;
+  min-width: 48rem;
 }
 
 .sidebar-collapse-button:focus-visible {
@@ -5923,11 +6008,7 @@ html.embedded-quota-view .quota-overlay-no-drag {
   outline-offset: 2px;
 }
 .kanban-column {
-  background: var(--color-surface-secondary, #f5f5f5);
-  border-radius: 8px;
-  padding: 12px;
-  min-height: 200px;
-  overflow-y: auto;
+  padding: 0 calc(var(--space-compact) / 2);
   flex-basis: 0;
   flex-shrink: 1;
   min-width: 0;
@@ -5937,17 +6018,18 @@ html.embedded-quota-view .quota-overlay-no-drag {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 10px;
+  gap: 0.25rem;
+  margin-bottom: var(--space-compact);
 }
 .kanban-column-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--color-text-secondary);
+  font-size: var(--font-size-section);
+  font-weight: 650;
+  overflow-wrap: anywhere;
 }
 .kanban-column-count {
   font-size: 12px;
   font-weight: 600;
-  background: var(--color-surface-tertiary, #e0e0e0);
+  background: var(--color-surface-subtle);
   border-radius: 999px;
   padding: 1px 8px;
 }
@@ -5958,7 +6040,7 @@ html.embedded-quota-view .quota-overlay-no-drag {
 }
 .kanban-empty {
   font-size: 12px;
-  color: var(--color-text-muted);
+  color: var(--color-text-secondary);
   text-align: center;
   padding: 16px 0;
 }
@@ -6106,10 +6188,11 @@ html.embedded-quota-view .quota-overlay-no-drag {
   background: var(--color-surface-panel);
   border: 1px solid var(--color-border-subtle);
   border-radius: var(--radius-input);
-  box-shadow: var(--shadow-popover);
+  box-shadow: var(--shadow-float);
   min-width: 150px;
   max-width: min(280px, calc(100vw - 16px));
-  overflow: hidden;
+  max-height: calc(100dvh - 16px);
+  overflow: auto;
 }
 .dropdown-menu-item {
   display: block;
@@ -6122,8 +6205,8 @@ html.embedded-quota-view .quota-overlay-no-drag {
   cursor: pointer;
   color: var(--color-text-primary);
 }
-.dropdown-menu-item:hover {
-  background: var(--color-surface-secondary, #f5f5f5);
+.dropdown-menu-item:not(:disabled):is(:hover, :focus-visible) {
+  background: var(--color-action-primary-subtle-bg);
 }
 .dropdown-menu-item:disabled {
   cursor: not-allowed;
@@ -6178,13 +6261,6 @@ html.embedded-quota-view .quota-overlay-no-drag {
   border-color: var(--color-accent-light, #a5b4fc);
 }
 
-/* ── View mode toggle ─────────────────────────── */
-.view-mode-toggle {
-  display: flex;
-  gap: 2px;
-  margin-left: 8px;
-}
-
 /* ── Settings select ──────────────────────────── */
 .ui-select.settings-select {
   padding: 0;
@@ -6194,73 +6270,142 @@ html.embedded-quota-view .quota-overlay-no-drag {
   background: transparent;
 }
 
-/* ── Stat cards row ───────────────────────────── */
+/* ── Dashboard summary ────────────────────────── */
+.dashboard-layout {
+  display: grid;
+  gap: var(--space-section);
+}
+
+.dashboard-summary {
+  display: flex;
+  flex-flow: row-reverse wrap;
+  align-items: center;
+  gap: var(--space-section);
+}
+
+.dashboard-segments {
+  display: grid;
+  grid-auto-rows: 1fr;
+  gap: var(--space-compact);
+  width: min(100%, 12rem);
+}
+
+.dashboard-segment-group {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: 2px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-input);
+  background: var(--color-surface-panel);
+}
+
+.dashboard-segment-group > button {
+  min-height: 2rem;
+  padding: 0.25rem var(--space-compact);
+  border: 0;
+  border-radius: var(--radius-button);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-meta);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  transition: background var(--motion-fast) var(--motion-ease), color var(--motion-fast) var(--motion-ease);
+}
+
+.dashboard-segment-group > button:hover {
+  background: var(--color-action-primary-subtle-bg);
+  color: var(--color-text-primary);
+}
+
+.dashboard-segment-group > button[aria-pressed="true"] {
+  background: var(--color-selection-bg);
+  color: var(--color-action-primary-text);
+}
+
+.dashboard-segment-group > button[aria-pressed="true"]:hover {
+  background: var(--color-selection-hover);
+}
+
+@media (forced-colors: active) {
+  .sidebar-link.active,
+  .dashboard-segment-group > button[aria-pressed="true"] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+}
+
 .stat-cards-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
-  align-items: flex-start;
-}
-.stat-card-toggles {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-left: auto;
-  align-self: center;
+  flex: 1 1 max-content;
+  min-width: 0;
+  gap: var(--space-compact);
 }
 
-/* Override old .stat-card if used in projects/stats page - keep that, add new selector */
 .stat-cards-row .stat-card {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-  padding: 12px 18px;
-  border-radius: 10px;
-  border: 1px solid transparent;
-  min-width: 80px;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  flex: 0 1 7rem;
+  min-width: 0;
+  gap: 0.25rem;
+  padding: 0.65rem var(--space-compact);
+  border: 0;
+  border-radius: var(--radius-card);
+  background: var(--stat-bg);
+  box-shadow: var(--shadow-panel);
   text-align: center;
 }
-.stat-card--sessions {
-  background: #eff6ff;
-  border-color: #bfdbfe;
-}
-.stat-card--projects {
-  background: #f0fdf4;
-  border-color: #bbf7d0;
-}
-.stat-card--archived {
-  background: #fffbeb;
-  border-color: #fde68a;
-}
-.stat-card--errors {
-  background: #fef2f2;
-  border-color: #fecaca;
-}
-.stat-card--tokens {
-  background: #faf5ff;
-  border-color: #e9d5ff;
-}
-.stat-card--interactions {
-  background: #ecfeff;
-  border-color: #a5f3fc;
-}
+.stat-card--sessions { --stat-bg: var(--color-stat-sessions); --stat-icon: var(--color-initial-blue-text); }
+.stat-card--projects { --stat-bg: var(--color-stat-projects); --stat-icon: var(--color-initial-green-text); }
+.stat-card--archived { --stat-bg: var(--color-stat-archived); --stat-icon: var(--color-initial-peach-text); }
+.stat-card--errors { --stat-bg: var(--color-stat-errors); --stat-icon: var(--color-initial-peach-text); }
+.stat-card--tokens { --stat-bg: var(--color-stat-tokens); --stat-icon: var(--color-initial-violet-text); }
+.stat-card--interactions { --stat-bg: var(--color-stat-interactions); --stat-icon: var(--color-initial-blue-text); }
+.stat-card--cost { --stat-bg: var(--color-stat-cost); --stat-icon: var(--color-initial-violet-text); }
 
 .stat-cards-row .stat-card-icon {
-  font-size: 16px;
+  width: 1.125rem;
+  height: 1.125rem;
+  color: var(--stat-icon);
   line-height: 1;
 }
 .stat-cards-row .stat-card-value {
-  font-size: 20px;
+  margin: 0;
+  font-size: 1.375rem;
   font-weight: 700;
   color: var(--color-text-primary);
-  line-height: 1.1;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 .stat-cards-row .stat-card-label {
-  font-size: 11px;
+  font-size: var(--font-size-meta);
   color: var(--color-text-secondary);
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+}
+
+.dashboard-list > .info-card {
+  min-width: 0;
+  padding: var(--space-section) 0 0;
+  border: 0;
+  border-top: 1px solid var(--color-border-subtle);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.dashboard-list .project-item {
+  border: 0;
+  border-bottom: 1px solid var(--color-border-subtle);
+  border-radius: 0;
+  background: transparent;
+}
+
+.dashboard-list .project-item:hover {
+  background: var(--color-action-primary-subtle-bg);
 }
 
 /* ── Launcher menu item with icon ─────────────── */
@@ -6291,7 +6436,7 @@ html.embedded-quota-view .quota-overlay-no-drag {
   flex-shrink: 0;
   cursor: col-resize;
   background: transparent;
-  transition: background 0.15s;
+  transition: background var(--motion-fast) var(--motion-ease);
   position: relative;
 }
 .kanban-column-resizer::after {
@@ -6301,32 +6446,40 @@ html.embedded-quota-view .quota-overlay-no-drag {
   bottom: 20px;
   left: 2px;
   width: 2px;
-  background: var(--color-border, #e5e7eb);
-  border-radius: 2px;
+  background: transparent;
 }
-.kanban-column-resizer:hover {
-  background: var(--color-border, #e5e7eb);
+.kanban-column-resizer:hover::after {
+  background: var(--color-focus-ring);
 }
 
 /* ── Kanban ProjectCard ───────────────────────── */
 .kanban-project-card {
-  background: var(--color-surface, #fff);
-  border-radius: 6px;
-  border: 1px solid var(--color-border);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
-  overflow: visible;
+  background: var(--color-kanban-project);
+  border-radius: var(--radius-card);
+  border: 1px solid var(--color-border-subtle);
+  box-shadow: var(--shadow-panel);
 }
 .kanban-project-card-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   padding: 8px 10px;
   cursor: pointer;
   user-select: none;
-  border-radius: 6px;
+  width: 100%;
+  border: 0;
+  border-radius: var(--radius-card) var(--radius-card) 0 0;
+  background: transparent;
+  color: var(--color-text-primary);
+  text-align: start;
 }
 .kanban-project-card-header:hover {
-  background: var(--color-surface-secondary, #f5f5f5);
+  background: var(--color-action-primary-subtle-bg);
+}
+.kanban-project-icon {
+  flex: none;
+  color: var(--color-initial-peach-text);
 }
 .kanban-project-expand {
   font-size: 11px;
@@ -6340,14 +6493,14 @@ html.embedded-quota-view .quota-overlay-no-drag {
   /* 專案名與分支名共享剩餘空間；專案名保留最小可讀寬度，
      分支名與 provider 標籤過多時優先犧牲分支名 */
   flex: 2 1 0;
-  min-width: 5ch;
+  min-width: min(5ch, 100%);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .kanban-project-branch {
   font-size: 11px;
-  color: var(--color-text-muted);
+  color: var(--color-text-secondary);
   /* 分支名分配到的空間約為專案名的一半，過長時同樣以省略號截斷 */
   flex: 1 1 0;
   min-width: 0;
@@ -6358,7 +6511,7 @@ html.embedded-quota-view .quota-overlay-no-drag {
 .kanban-project-count {
   font-size: 11px;
   font-weight: 600;
-  background: var(--color-surface-tertiary, #e0e0e0);
+  background: var(--color-surface-subtle);
   border-radius: 999px;
   padding: 1px 6px;
   flex-shrink: 0;
@@ -6366,48 +6519,49 @@ html.embedded-quota-view .quota-overlay-no-drag {
 .kanban-project-providers {
   display: flex;
   gap: 3px;
-  flex-shrink: 0;
+  flex-wrap: wrap;
 }
 /* 超出顯示上限的 provider 數量提示，完整清單以 title 呈現 */
 .kanban-project-providers-more {
   font-size: 10px;
   font-weight: 600;
-  color: var(--color-text-muted);
+  color: var(--color-text-secondary);
   flex-shrink: 0;
 }
 .kanban-project-time {
   font-size: 11px;
-  color: var(--color-text-muted);
-  flex-shrink: 0;
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
 }
 .kanban-project-goto {
   font-size: 14px;
-  color: var(--color-text-muted);
+  color: var(--color-text-secondary);
   flex-shrink: 0;
   opacity: 0.5;
 }
 .kanban-project-card-header:hover .kanban-project-goto {
   opacity: 1;
-  color: var(--color-accent, #4f46e5);
+  color: var(--color-action-link);
 }
 .kanban-project-sessions {
-  border-top: 1px solid var(--color-border-subtle, #f3f4f6);
-  padding: 4px 0;
+  padding-block: 0 0.25rem;
 }
 
 /* ── Kanban session row ───────────────────────── */
 .kanban-session-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   padding: 5px 10px;
   min-width: 0;
 }
 .kanban-session-row:hover {
-  background: var(--color-surface-secondary, #f8f9fa);
+  background: var(--color-action-primary-subtle-bg);
 }
 .kanban-session-summary {
-  flex: 1;
+  flex: 1 1 4ch;
+  min-width: 0;
   font-size: 12px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -6419,6 +6573,7 @@ html.embedded-quota-view .quota-overlay-no-drag {
   gap: 3px;
   flex-shrink: 0;
   position: relative;
+  margin-inline-start: auto;
 }
 
 /* ── Kanban project more sessions button ──────── */
@@ -6430,7 +6585,7 @@ html.embedded-quota-view .quota-overlay-no-drag {
   background: transparent;
   border: none;
   cursor: pointer;
-  color: var(--color-accent, #4f46e5);
+  color: var(--color-action-link);
   text-align: left;
 }
 .kanban-project-more-btn:hover {
@@ -6443,13 +6598,13 @@ html.embedded-quota-view .quota-overlay-no-drag {
   font-size: 12px;
   background: transparent;
   border: 1px dashed var(--color-border);
-  border-radius: 4px;
+  border-radius: var(--radius-button);
   cursor: pointer;
   color: var(--color-text-secondary);
   margin-top: 4px;
 }
 .kanban-load-more-btn:hover {
-  background: var(--color-surface-secondary, #f5f5f5);
+  background: var(--color-action-primary-subtle-bg);
 }
 
 .dashboard-empty-state {
@@ -6836,26 +6991,8 @@ html.embedded-quota-view .quota-overlay-no-drag {
 }
 
 .agents-top-tabs {
-  gap: 18px;
-  padding: 0 2px;
-  border: none;
-  background: transparent;
-  box-shadow: none;
-}
-
-.agents-top-tabs .sub-tab-item {
-  min-height: 34px;
-  padding: 0 2px;
-  border: none;
-  border-radius: 0;
-  color: var(--color-text-secondary);
-  box-shadow: none;
-}
-
-.agents-top-tabs .sub-tab-item--active {
-  background: transparent;
-  color: var(--color-text-primary);
-  box-shadow: inset 0 -2px 0 var(--color-action-primary);
+  gap: var(--space-compact);
+  flex-wrap: wrap;
 }
 
 .agents-md-layout,
@@ -7820,9 +7957,9 @@ html.embedded-quota-view .quota-overlay-no-drag {
   flex: 1;
   min-width: 0;
   padding: 8px 12px;
-  border: 1px solid rgba(47, 109, 246, 0.12);
-  border-radius: 12px;
-  background: linear-gradient(180deg, #ffffff, #f6f9ff);
+  border: 0;
+  border-radius: var(--radius-button);
+  background: transparent;
   color: var(--color-text-primary);
   font: inherit;
   font-weight: 600;
@@ -7831,18 +7968,11 @@ html.embedded-quota-view .quota-overlay-no-drag {
   text-overflow: ellipsis;
   white-space: nowrap;
   cursor: pointer;
-  transition:
-    transform 0.16s ease,
-    border-color 0.16s ease,
-    box-shadow 0.16s ease,
-    background 0.16s ease;
+  transition: background var(--motion-fast) var(--motion-ease);
 }
 
 .agents-link-button:hover {
-  transform: translateY(-1px);
-  border-color: rgba(47, 109, 246, 0.28);
-  box-shadow: 0 10px 20px rgba(47, 109, 246, 0.08);
-  background: linear-gradient(180deg, #ffffff, #eef4ff);
+  background: var(--color-action-primary-subtle-bg);
 }
 
 /* 精簡狀態：柔和底色膠囊 + 狀態點，去除全大寫與粗邊框。 */
@@ -8014,10 +8144,7 @@ button.agents-status-pill.agents-status-pill--neutral:hover {
 
 .theme-toggle-row--settings {
   justify-content: flex-start;
-  padding: 10px 12px;
-  border: 1px solid var(--color-border-subtle);
-  border-radius: 16px;
-  background: rgba(255, 255, 255, 0.72);
+  padding: var(--space-compact) 0;
 }
 
 .sync-conflict-dialog h3 {
@@ -9288,7 +9415,7 @@ button.agents-status-pill.agents-status-pill--neutral:hover {
 /* ─── Global Status Bar ───────────────────────────────────────────────────── */
 
 .global-status-bar {
-  height: 28px;
+  min-height: 1.875rem;
   width: 100%;
   min-width: 0;
   max-width: 100%;
@@ -9296,11 +9423,11 @@ button.agents-status-pill.agents-status-pill--neutral:hover {
   align-items: center;
   justify-content: space-between;
   z-index: 100;
-  border-top: 1px solid var(--border-color);
-  background: var(--bg-secondary);
-  padding: 0 12px;
-  font-size: 12px;
-  gap: 8px;
+  border-top: 1px solid var(--color-border-subtle);
+  background: var(--color-status-bar-bg);
+  padding: 0 var(--space-workspace);
+  font-size: var(--font-size-meta);
+  gap: var(--space-compact);
   flex-shrink: 0;
 }
 
@@ -9314,22 +9441,22 @@ button.agents-status-pill.agents-status-pill--neutral:hover {
   flex: 1 1 0;
   overflow: hidden;
   white-space: nowrap;
-  border-radius: 4px;
+  border-radius: var(--radius-button);
   padding: 2px 4px;
-  transition: background 0.15s;
+  transition: background var(--motion-fast) var(--motion-ease);
 }
 
 .global-status-bar-event:hover {
-  background: var(--hover-bg);
+  background: var(--color-action-primary-subtle-bg);
 }
 
 .global-status-bar-no-event {
-  color: var(--color-text-muted);
+  color: var(--color-text-secondary);
   font-style: italic;
 }
 
 .global-status-bar-time {
-  color: var(--color-text-muted);
+  color: var(--color-text-secondary);
   flex-shrink: 0;
 }
 
@@ -9349,21 +9476,21 @@ button.agents-status-pill.agents-status-pill--neutral:hover {
   height: 6px;
   border-radius: 50%;
   flex-shrink: 0;
-  background: var(--color-text-muted);
+  background: var(--color-text-secondary);
 }
 
 .global-status-bar-status-dot--targeted {
-  background: #58a6ff;
+  background: var(--color-action-primary);
 }
 .global-status-bar-status-dot--fallback {
   background: #e3b341;
 }
 .global-status-bar-status-dot--full_refresh {
-  background: #3fb950;
+  background: var(--color-status-success);
 }
 .global-status-bar-status-dot--skipped_dedup,
 .global-status-bar-status-dot--skipped_rate_limit {
-  background: #6e7681;
+  background: var(--color-text-secondary);
 }
 
 .global-status-bar-status-label {
@@ -9378,7 +9505,7 @@ button.agents-status-pill.agents-status-pill--neutral:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--color-text-muted);
+  color: var(--color-text-secondary);
   min-width: 0;
 }
 
@@ -9439,12 +9566,23 @@ button.agents-status-pill.agents-status-pill--neutral:hover {
   overflow: hidden;
   border: 1px solid var(--color-border-subtle);
   border-radius: var(--radius-modal);
-  background: var(--glass-bg);
-  backdrop-filter: blur(var(--glass-blur));
-  -webkit-backdrop-filter: blur(var(--glass-blur));
+  background: var(--color-surface-panel);
   box-shadow: var(--shadow-float);
   z-index: 900;
   animation: quota-popup-enter var(--motion-fast) var(--motion-ease);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .global-status-bar-quota-popup,
+  .skeleton-card {
+    animation: none;
+  }
+
+  .global-status-bar-quota-trigger,
+  .theme-toggle-switch,
+  .theme-toggle-thumb {
+    transition: none;
+  }
 }
 
 .global-status-bar-quota-chip {

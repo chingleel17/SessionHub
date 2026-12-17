@@ -1,6 +1,6 @@
 # SessionHub 元件與版面範式
 
-實際可套用的寫法。所有值引用 token（見 `tokens.md`）。這些範式都已在 Agents / Project 頁落地，複製時保持一致。
+實際可套用的寫法。主題值引用 [tokens.md](tokens.md) 的語意變數。
 
 ## 目錄
 - [去卡片容器](#去卡片容器)
@@ -11,10 +11,14 @@
 - [Modal / 浮層（glass）](#modal--浮層glass)
 - [長內容 Modal（滾動不溢出圓角）](#長內容-modal滾動不溢出圓角)
 - [Scrollbar](#scrollbar)
+- [C2 首頁與工作樹](#c2-首頁與工作樹)
+- [Windows WebView2 驗收](#windows-webview2-驗收)
 
 ## 去卡片容器
 
-把「卡片」改為透明容器，靠留白 + hairline 分界：
+一般清單、表單與分組用透明容器，靠留白及 hairline 分界。C2 首頁只有統計摘要及看板專案群組可加淡色表面；欄位及 Session 列保持平面。
+
+專案頁的 Session 使用輕量卡片：面板底色、細框、卡片圓角、無陰影，滑鼠移入或內部聚焦時強調邊框。側欄工作樹預設收合，子列內縮並用 L 型線連接，右側箭頭在移入、鍵盤聚焦或展開時顯示。
 
 ```css
 /* Before（卡片）：border + radius + shadow + 背景色塊 */
@@ -100,7 +104,7 @@ active = 底部 accent line；inactive = 無背景、次要文字色、hover 轉
   height: 40px; padding: 0 18px;
   border: 1px solid transparent;
   border-radius: var(--radius-button);
-  background: var(--color-action-primary);
+  background: var(--color-selection-bg);
   color: var(--color-action-primary-text);
 }
 /* Secondary：ghost，透明底 hover 淡背景 */
@@ -162,10 +166,23 @@ modal / dropdown / popover / context menu：
 .dialog-card {
   border: 1px solid var(--color-border-subtle);
   border-radius: var(--radius-modal);        /* dropdown 用 --radius-input */
-  background: var(--glass-bg);
-  backdrop-filter: blur(var(--glass-blur));
-  -webkit-backdrop-filter: blur(var(--glass-blur));
+  background: var(--color-surface-panel);
   box-shadow: var(--shadow-float);
+}
+
+.sidebar { background: var(--color-navigation-sidebar); }
+
+@supports (backdrop-filter: blur(1px)) {
+  @media (prefers-reduced-transparency: no-preference) {
+    .dialog-card:not(.dialog-card--solid) {
+      background: var(--glass-bg);
+      backdrop-filter: blur(var(--glass-blur));
+    }
+    .sidebar {
+      background: var(--color-navigation-sidebar-glass);
+      backdrop-filter: blur(var(--navigation-blur));
+    }
+  }
 }
 ```
 
@@ -202,3 +219,30 @@ header 右側務必有關閉（×）按鈕，hover 可轉 `--color-status-error`
 ```
 
 不要把捲軸覆寫回系統預設的粗灰條。
+
+## C2 首頁與工作樹
+
+控制器 DOM 順序是「看板、清單、本週、本月」。以兩個同寬 `role="group"` 容器包住原生按鈕，使用 `aria-pressed` 同步藍底白字與可存取狀態：
+
+```tsx
+<div className="dashboard-segment-group" role="group" aria-label={t("dashboard.viewMode.label")}>
+  <button type="button" aria-pressed={viewMode === "kanban"} onClick={() => onViewModeChange("kanban")}>
+    {t("dashboard.viewMode.kanban")}
+  </button>
+  <button type="button" aria-pressed={viewMode === "list"} onClick={() => onViewModeChange("list")}>
+    {t("dashboard.viewMode.list")}
+  </button>
+</div>
+```
+
+週期組使用自己的標籤與 callback。兩組都用 `repeat(2, minmax(0, 1fr))` 對齊中線；維持 Tab、Enter、Space 的原生操作。統計與控制器放在可換行的同一區域，統計無法與控制器並排時，整組控制器先排在上方靠右。分析面板留在切換視圖的條件區塊外。
+
+父列依正規化後的主工作樹／專案路徑選擇字母色票，子列展開時不加字母圖示。父列或一般專案有分支時，名稱佔文字區至多 80%，分支保留 5.5–10.5ch，兩段分別使用省略號；保留完整提示文字與鍵盤焦點。
+
+## Windows WebView2 驗收
+
+1. 在 Windows WebView2 擷取同等寬高比例的淺色首頁，與 C2 對照側欄、標題、統計、控制器、看板與狀態列的層級；再看深色，確認沒有淺色殘留、文字清楚。
+2. 用繁中和英文各測寬窄版及放大文字；確認兩排等寬與中線對齊，窄版整組移到統計上方、統計自行換行，文字和操作不被裁切。
+3. 關閉模糊或模擬減少透明效果，確認側欄、標題列與浮層使用不透明替代色；啟用減少動態效果，確認焦點指示仍清楚。
+4. 用 Tab、Shift+Tab、Enter、Space 操作導覽、首頁兩排控制器、專案分頁、代理人、設定與對話框；切換視圖保留週期與分析面板，切換週期保留視圖。檢查停用狀態不可觸發及浮層捲動。
+5. 將側欄設為 200px、280px 與較寬尺寸，確認專案名稱與分支各自截斷、收折有記憶、工作樹整組可釘選和拖曳排序，各工作樹頁籤可獨立開關。

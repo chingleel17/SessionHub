@@ -10,7 +10,9 @@ import type {
 } from "../types";
 import { getProviderAbbr, getProviderLabel } from "../utils/providerLabel";
 import { DashboardAnalyticsPanel } from "./DashboardAnalyticsPanel";
+import { ArchiveIcon, ChevronRightIcon, DashboardIcon, FocusIcon, FolderIcon, StatsIcon, TerminalIcon } from "./Icons";
 import { QuotaOverview } from "./QuotaOverview";
+import { IconButton } from "./ui/IconButton";
 
 type Props = {
   sessionsIsLoading: boolean;
@@ -187,20 +189,19 @@ function KanbanProjectCard({
 
   return (
     <div className="kanban-project-card">
-      <div
+      <button
+        type="button"
         className="kanban-project-card-header"
-        role="button"
-        tabIndex={0}
         onClick={() => onOpenProject(projectKey)}
-        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") onOpenProject(projectKey); }}
         title={t("dashboard.kanban.openProject")}
       >
+        <FolderIcon size={15} className="kanban-project-icon" aria-hidden="true" />
         <strong className="kanban-project-name" title={projectName}>{projectName}</strong>
         {branchLabel ? (
           <span className="kanban-project-branch" title={branchLabel}>{branchLabel}</span>
         ) : null}
         <span className="kanban-project-count">{sessions.length}</span>
-        <div className="kanban-project-providers">
+        <span className="kanban-project-providers">
           {visibleProviders.map((p) => (
             <span
               key={p}
@@ -218,10 +219,10 @@ function KanbanProjectCard({
               +{hiddenProviders.length}
             </span>
           ) : null}
-        </div>
+        </span>
         {lastUpdated ? <span className="kanban-project-time">{lastUpdated.slice(0, 10)}</span> : null}
-        <span className="kanban-project-goto">›</span>
-      </div>
+        <ChevronRightIcon size={14} className="kanban-project-goto" aria-hidden="true" />
+      </button>
 
       <div className="kanban-project-sessions">
         {visibleSessions.map((session) => {
@@ -236,24 +237,22 @@ function KanbanProjectCard({
                 {truncate(sessionTitle, 60)}
               </span>
               <div className="kanban-session-actions">
-                <button
-                  type="button"
+                <IconButton
                   className="kanban-action-btn"
                   disabled={launchingTarget !== null}
                   aria-busy={launchingTarget === `session:${session.id}` || undefined}
                   onClick={(e) => { e.stopPropagation(); onResumeSession(session); }}
-                  title={launchingTarget === `session:${session.id}` ? t("session.actions.opening") : t("session.actions.openTool")}
+                  label={launchingTarget === `session:${session.id}` ? t("session.actions.opening") : t("session.actions.openTool")}
                 >
-                  {launchingTarget === `session:${session.id}` ? <span className="ui-button-spinner" aria-hidden="true" /> : "▶"}
-                </button>
-                <button
-                  type="button"
+                  {launchingTarget === `session:${session.id}` ? <span className="ui-button-spinner" aria-hidden="true" /> : <TerminalIcon size={13} />}
+                </IconButton>
+                <IconButton
                   className="kanban-action-btn"
                   onClick={(e) => { e.stopPropagation(); onFocusTerminal(session); }}
-                  title={t("session.actions.focusTerminal")}
+                  label={t("session.actions.focusTerminal")}
                 >
-                  ⊙
-                </button>
+                  <FocusIcon size={13} />
+                </IconButton>
               </div>
             </div>
           );
@@ -469,9 +468,7 @@ export function DashboardView({
   onConsumeResetCredit,
   resetCreditBusy,
 }: Props) {
-  const { t } = useI18n();
-
-  const totalSessionCount = groupedProjects.reduce((sum, p) => sum + p.sessions.length, 0);
+  const { t, locale } = useI18n();
 
   // Filter quota snapshots by enabled providers
   const filteredQuotaSnapshots = quotaSnapshots.filter((snap) =>
@@ -479,72 +476,76 @@ export function DashboardView({
   );
   const activeProjectCount = groupedProjects.length;
   const allSessions = groupedProjects.flatMap((p) => p.sessions);
+  const totalSessionCount = allSessions.length;
   const archivedCount = allSessions.filter((s) => s.isArchived).length;
   const parseErrorCount = allSessions.filter((s) => s.parseError).length;
 
   const loading = sessionsIsLoading;
   const fetching = sessionsIsFetching;
+  const currentReport = analyticsDisplayedPeriod === dashboardPeriod && !analyticsStale ? analyticsReport : undefined;
+  const tokens = currentReport?.summary.totalTokens.knownValue;
+  const points = currentReport?.summary.copilotPoints.knownValue;
+  const interactions = currentReport?.series.reduce((total, bucket) => total + bucket.interactionCount, 0);
 
   return (
     <section className="dashboard-layout">
-      {/* Stat cards row — toggles on right */}
-      <div className="stat-cards-row">
-        <div className="stat-card stat-card--sessions">
-          <span className="stat-card-icon">🗂</span>
-          <strong className="stat-card-value">{loading ? "…" : formatCompactNumber(totalSessionCount)}</strong>
-          <span className="stat-card-label">{t("dashboard.stats.totalSessions")}</span>
-        </div>
-        <div className="stat-card stat-card--projects">
-          <span className="stat-card-icon">📁</span>
-          <strong className="stat-card-value">{loading ? "…" : activeProjectCount}</strong>
-          <span className="stat-card-label">{t("dashboard.stats.activeProjects")}</span>
-        </div>
-        <div className="stat-card stat-card--archived">
-          <span className="stat-card-icon">📦</span>
-          <strong className="stat-card-value">{loading ? "…" : archivedCount}</strong>
-          <span className="stat-card-label">{t("dashboard.stats.archivedSessions")}</span>
-        </div>
-        {parseErrorCount > 0 ? (
-          <div className="stat-card stat-card--errors">
-            <span className="stat-card-icon">⚠</span>
-            <strong className="stat-card-value">{loading ? "…" : parseErrorCount}</strong>
-            <span className="stat-card-label">{t("dashboard.stats.parseErrors")}</span>
-          </div>
-        ) : null}
-        {/* Toggles on the far right, stacked vertically */}
-        <div className="stat-card-toggles">
-          <div className="view-mode-toggle">
-            <button
-              type="button"
-              className={`period-toggle-btn${viewMode === "kanban" ? " active" : ""}`}
-              onClick={() => onViewModeChange("kanban")}
-            >
+      <div className="dashboard-summary">
+        <div className="dashboard-segments">
+          <div className="dashboard-segment-group" role="group" aria-label={t("dashboard.viewMode.label")}>
+            <button type="button" aria-pressed={viewMode === "kanban"} onClick={() => onViewModeChange("kanban")}>
               {t("dashboard.viewMode.kanban")}
             </button>
-            <button
-              type="button"
-              className={`period-toggle-btn${viewMode === "list" ? " active" : ""}`}
-              onClick={() => onViewModeChange("list")}
-            >
+            <button type="button" aria-pressed={viewMode === "list"} onClick={() => onViewModeChange("list")}>
               {t("dashboard.viewMode.list")}
             </button>
           </div>
-          <div className="period-toggle">
-            <button
-              type="button"
-              className={`period-toggle-btn${dashboardPeriod === "week" ? " active" : ""}`}
-              onClick={() => onPeriodChange("week")}
-            >
+          <div className="dashboard-segment-group" role="group" aria-label={t("dashboard.stats.period.label")}>
+            <button type="button" aria-pressed={dashboardPeriod === "week"} onClick={() => onPeriodChange("week")}>
               {t("dashboard.stats.period.week")}
             </button>
-            <button
-              type="button"
-              className={`period-toggle-btn${dashboardPeriod === "month" ? " active" : ""}`}
-              onClick={() => onPeriodChange("month")}
-            >
+            <button type="button" aria-pressed={dashboardPeriod === "month"} onClick={() => onPeriodChange("month")}>
               {t("dashboard.stats.period.month")}
             </button>
           </div>
+        </div>
+        <div className="stat-cards-row">
+          <div className="stat-card stat-card--sessions">
+            <DashboardIcon className="stat-card-icon" aria-hidden="true" />
+            <strong className="stat-card-value">{loading ? "…" : formatCompactNumber(totalSessionCount)}</strong>
+            <span className="stat-card-label">{t("dashboard.stats.totalSessions")}</span>
+          </div>
+          <div className="stat-card stat-card--projects">
+            <FolderIcon className="stat-card-icon" aria-hidden="true" />
+            <strong className="stat-card-value">{loading ? "…" : activeProjectCount}</strong>
+            <span className="stat-card-label">{t("dashboard.stats.activeProjects")}</span>
+          </div>
+          <div className="stat-card stat-card--archived">
+            <ArchiveIcon className="stat-card-icon" aria-hidden="true" />
+            <strong className="stat-card-value">{loading ? "…" : archivedCount}</strong>
+            <span className="stat-card-label">{t("dashboard.stats.archivedSessions")}</span>
+          </div>
+          <div className="stat-card stat-card--tokens">
+            <StatsIcon className="stat-card-icon" aria-hidden="true" />
+            <strong className="stat-card-value">{tokens == null ? "—" : formatCompactNumber(tokens)}</strong>
+            <span className="stat-card-label">{t("dashboard.stats.totalTokens")}</span>
+          </div>
+          <div className="stat-card stat-card--interactions">
+            <TerminalIcon className="stat-card-icon" aria-hidden="true" />
+            <strong className="stat-card-value">{interactions === undefined ? "—" : formatCompactNumber(interactions)}</strong>
+            <span className="stat-card-label">{t("dashboard.stats.totalInteractions")}</span>
+          </div>
+          <div className="stat-card stat-card--cost">
+            <StatsIcon className="stat-card-icon" aria-hidden="true" />
+            <strong className="stat-card-value">{points == null ? "—" : new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(points)}</strong>
+            <span className="stat-card-label">{t("analytics.summary.copilotPoints")}</span>
+          </div>
+          {parseErrorCount > 0 ? (
+            <div className="stat-card stat-card--errors">
+              <span className="stat-card-icon" aria-hidden="true">⚠</span>
+              <strong className="stat-card-value">{loading ? "…" : parseErrorCount}</strong>
+              <span className="stat-card-label">{t("dashboard.stats.parseErrors")}</span>
+            </div>
+          ) : null}
         </div>
       </div>
 
@@ -560,16 +561,18 @@ export function DashboardView({
       ) : null}
 
       {viewMode === "kanban" ? (
-        <KanbanBoard
-          groupedProjects={groupedProjects}
-          activityStatusMap={activityStatusMap}
-          onResumeSession={onResumeSession}
-          launchingTarget={launchingTarget}
-          onFocusTerminal={onFocusTerminal}
-          onOpenProject={onOpenProject}
-        />
+        <div className="kanban-scroll">
+          <KanbanBoard
+            groupedProjects={groupedProjects}
+            activityStatusMap={activityStatusMap}
+            onResumeSession={onResumeSession}
+            launchingTarget={launchingTarget}
+            onFocusTerminal={onFocusTerminal}
+            onOpenProject={onOpenProject}
+          />
+        </div>
       ) : (
-        <section className="content-grid">
+        <section className="content-grid dashboard-list">
           <article className="info-card">
             <div className="section-heading">
               <h3>{t("dashboard.projects.title")}</h3>

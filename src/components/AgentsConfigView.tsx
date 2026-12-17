@@ -773,7 +773,7 @@ export function AgentsConfigView(props: Props) {
       {activeTab === "mcp" ? renderMcpTab() : null}
 
       {previewNode?.filePath ? (
-        <Modal panelClassName="agents-preview-modal" ariaLabel={previewNode.label}>
+        <Modal panelClassName="agents-preview-modal" ariaLabel={previewNode.label} onClose={closeDetail}>
             <div className="agents-detail-header">
               <button type="button" className="ghost-button agents-detail-back" onClick={closeDetail}>
                 <ChevronLeftIcon size={16} />

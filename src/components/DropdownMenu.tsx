@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { focusFirstMenuItem, handleMenuNavigation } from "./ContextMenu";
 
 type DropdownMenuProps = {
   trigger: (props: { ref: React.RefObject<HTMLButtonElement | null>; onClick: () => void; open: boolean }) => ReactNode;
@@ -18,6 +19,11 @@ export function DropdownMenu({ trigger, children, className }: DropdownMenuProps
   const btnRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+  const positioned = pos !== null;
+
+  useEffect(() => {
+    if (open && positioned) focusFirstMenuItem(menuRef.current);
+  }, [open, positioned]);
 
   useEffect(() => {
     if (!open || !btnRef.current) {
@@ -88,6 +94,7 @@ export function DropdownMenu({ trigger, children, className }: DropdownMenuProps
           data-dropdown-menu="true"
           className={`dropdown-menu${className ? ` ${className}` : ""}`}
           role="menu"
+          onKeyDown={handleMenuNavigation}
           style={{
             position: "fixed",
             top: pos?.top ?? -9999,
