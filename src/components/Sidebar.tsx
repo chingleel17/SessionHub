@@ -1,11 +1,16 @@
 import { useCallback, useRef, useState, type DragEvent, type MouseEvent } from "react";
+import { createPortal } from "react-dom";
 import packageJson from "../../package.json";
 import appIcon from "../../src-tauri/icons/icon.png";
 import { useI18n } from "../i18n/I18nProvider";
 import type { ProjectGroup, RealtimeStatus } from "../types";
+import type { SidebarProjectTree } from "../utils/sidebarWorktrees";
 import { ContextMenu } from "./ContextMenu";
+import { IconButton } from "./ui/IconButton";
+import { SidebarResizeHandle } from "./SidebarResizeHandle";
 import {
   AgentsIcon,
+  ChevronRightIcon,
   CloseIcon,
   DashboardIcon,
   PanelLeftCloseIcon,
@@ -16,15 +21,16 @@ import {
   SettingsIcon,
 } from "./Icons";
 
-type Props = {
+type SidebarProps = {
   activeView: string;
   isSidebarCollapsed: boolean;
   realtimeStatus: RealtimeStatus;
   lastRealtimeSyncAt: string | null;
   sessionsIsFetching: boolean;
-  pinnedProjects: string[];
+  pinnedTrees: SidebarProjectTree[];
+  openTrees: SidebarProjectTree[];
+  collapsedGroupKeys: string[];
   openProjectKeys: string[];
-  projectGroups: ProjectGroup[];
   onNavigate: (view: string) => void;
   onOpenProject: (projectKey: string) => void;
   onCloseProject: (projectKey: string) => void;
@@ -33,6 +39,7 @@ type Props = {
   onReorderPinnedProjects: (newKeys: string[]) => void;
   onPinProject: (key: string) => void;
   onTogglePinProject: (key: string) => void;
+  onToggleWorktreeGroup: (key: string) => void;
   onOpenProjectFolder: (path: string) => void;
   onCopyProjectPath: (path: string) => void;
   onCollapseToggle: () => void;
@@ -72,9 +79,10 @@ export function Sidebar({
   realtimeStatus,
   lastRealtimeSyncAt,
   sessionsIsFetching,
-  pinnedProjects,
+  pinnedTrees,
+  openTrees,
+  collapsedGroupKeys,
   openProjectKeys,
-  projectGroups,
   onNavigate,
   onOpenProject,
   onCloseProject,
@@ -83,6 +91,7 @@ export function Sidebar({
   onReorderPinnedProjects,
   onPinProject,
   onTogglePinProject,
+  onToggleWorktreeGroup,
   onOpenProjectFolder,
   onCopyProjectPath,
   onCollapseToggle,
@@ -90,13 +99,14 @@ export function Sidebar({
   sessionRefreshNotice,
   onConfigurePath,
   onRequestProjectPicker,
-}: Props) {
+}: SidebarProps) {
   const { t } = useI18n();
 
   const [dragState, setDragState] = useState<DragState | null>(null);
   const [dragOverKey, setDragOverKey] = useState<string | null>(null);
   const [isDraggingOverPinned, setIsDraggingOverPinned] = useState(false);
-  const [projectMenu, setProjectMenu] = useState<{ x: number; y: number; group: ProjectGroup } | null>(null);
+  const [projectMenu, setProjectMenu] = useState<{ x: number; y: number; group: ProjectGroup; groupKey: string } | null>(null);
+  const [focusHint, setFocusHint] = useState<{ key: string; text: string; top: number; left: number } | null>(null);
   const closeProjectMenu = useCallback(() => setProjectMenu(null), []);
   const dragStateRef = useRef<DragState | null>(null);
   const suppressClickRef = useRef(false);
@@ -109,16 +119,6 @@ export function Sidebar({
         : realtimeStatus === "active"
           ? t("dashboard.status.realtimeActive")
           : t("dashboard.status.realtimeConnecting");
-
-  const visiblePinnedGroups = pinnedProjects
-    .map((key) => projectGroups.find((g) => g.key === key))
-    .filter((g): g is ProjectGroup => Boolean(g));
-
-  // 僅顯示非釘選的已開啟項目
-  const openGroups = openProjectKeys
-    .filter((key) => !pinnedProjects.includes(key))
-    .map((key) => projectGroups.find((g) => g.key === key))
-    .filter((g): g is ProjectGroup => Boolean(g));
 
   const clearDragState = () => {
     dragStateRef.current = null;
@@ -191,9 +191,7 @@ export function Sidebar({
       return;
     }
 
-    const orderedKeys = targetSource === "pinned"
-      ? visiblePinnedGroups.map((group) => group.key)
-      : openProjectKeys.filter((key) => !pinnedProjects.includes(key));
+    const orderedKeys = (targetSource === "pinned" ? pinnedTrees : openTrees).map(({ parent }) => parent.key);
     const from = orderedKeys.indexOf(sourceKey);
     const to = orderedKeys.indexOf(targetKey);
     if (from === -1 || to === -1) {
@@ -203,7 +201,7 @@ export function Sidebar({
 
     const next = [...orderedKeys];
     next.splice(from, 1);
-    next.splice(from < to ? to - 1 : to, 0, sourceKey);
+    next.splice(to, 0, sourceKey);
     if (targetSource === "pinned") {
       onReorderPinnedProjects(next);
     } else {
@@ -238,23 +236,24 @@ export function Sidebar({
     clearDragState();
   };
 
-  const handleOpenProject = (projectKey: string) => {
-    if (suppressClickRef.current) {
+  const handleOpenProject = (projectKey: string, event: MouseEvent<HTMLButtonElement>) => {
+    if (event.detail > 0 && suppressClickRef.current) {
       suppressClickRef.current = false;
       return;
     }
     onOpenProject(projectKey);
   };
 
-  const handleProjectContextMenu = (event: MouseEvent<HTMLElement>, group: ProjectGroup) => {
+  const handleProjectContextMenu = (event: MouseEvent<HTMLElement>, group: ProjectGroup, groupKey: string) => {
     event.preventDefault();
-    setProjectMenu({ x: event.clientX, y: event.clientY, group });
+    setFocusHint(null);
+    setProjectMenu({ x: event.clientX, y: event.clientY, group, groupKey });
   };
 
   const renderProjectMenu = () => {
     if (!projectMenu) return null;
-    const { group } = projectMenu;
-    const isPinned = pinnedProjects.includes(group.key);
+    const { group, groupKey } = projectMenu;
+    const isPinned = pinnedTrees.some(({ parent }) => parent.key === groupKey);
     const isOpen = openProjectKeys.includes(group.key) || activeView === group.key;
     const runAction = (action: () => void) => {
       closeProjectMenu();
@@ -296,8 +295,100 @@ export function Sidebar({
     );
   };
 
+  const renderTree = ({ parent, children }: SidebarProjectTree, source: DragSource, index: number) => {
+    const isPinned = source === "pinned";
+    const itemClass = isPinned ? "sidebar-pinned-item" : "sidebar-open-item";
+    const expanded = !collapsedGroupKeys.includes(parent.key);
+    const childrenId = `sidebar-worktrees-${encodeURIComponent(parent.key)}`;
+    const dragging = dragState?.source === source && dragState.key === parent.key;
+    const dragOver = dragState?.source === source && dragOverKey === parent.key;
+    const sourceIndex = dragOver
+      ? (isPinned ? pinnedTrees : openTrees).findIndex((tree) => tree.parent.key === dragState.key)
+      : -1;
+
+    const renderRow = (project: ProjectGroup, child = false) => {
+      const active = activeView === project.key;
+      const branch = project.branchLabel?.trim() || t("sidebar.worktree.noBranch");
+      const label = child ? `${parent.title} · ${branch}` : getGroupTooltip(project);
+      const hint = `${label}\n${project.pathLabel}`;
+      const canClose = !isPinned && openProjectKeys.includes(project.key);
+      return (
+        <div key={project.key} className={`${itemClass}${child ? " sidebar-worktree-child" : " sidebar-worktree-parent"}`}>
+          {!child && children.length > 0 ? (
+            <IconButton
+              className="sidebar-worktree-toggle"
+              label={t(expanded ? "sidebar.worktree.collapse" : "sidebar.worktree.expand", { name: parent.title })}
+              aria-expanded={expanded}
+              aria-controls={childrenId}
+              onClick={() => onToggleWorktreeGroup(parent.key)}
+            >
+              <ChevronRightIcon size={14} />
+            </IconButton>
+          ) : null}
+          <button
+            type="button"
+            draggable={!child}
+            className={`sidebar-link ${isPinned ? "" : "sidebar-open-item-label"}${active ? " active" : ""}`}
+            title={hint}
+            aria-label={label}
+            aria-current={active ? "page" : undefined}
+            aria-describedby={focusHint?.key === project.key ? "sidebar-project-hint" : undefined}
+            onClick={(event) => handleOpenProject(project.key, event)}
+            onContextMenu={(event) => handleProjectContextMenu(event, project, parent.key)}
+            onFocus={(event) => {
+              if (!event.currentTarget.matches(":focus-visible")) return;
+              const { right, top } = event.currentTarget.getBoundingClientRect();
+              setFocusHint({ key: project.key, text: hint, left: right, top });
+            }}
+            onBlur={() => setFocusHint(null)}
+            onPointerDown={() => { suppressClickRef.current = false; }}
+            onDragStart={child ? undefined : (event) => handleDragStart(parent.key, source, event)}
+            onDragEnd={child ? undefined : handleDragEnd}
+          >
+            {!child || isSidebarCollapsed ? (
+              <span className="sidebar-link-icon sidebar-pinned-initial" aria-hidden="true">
+                {(child ? branch : project.title).charAt(0).toUpperCase()}
+                {isPinned && !child ? (
+                  <span className="sidebar-pin-badge"><PinIcon size={9} /></span>
+                ) : null}
+              </span>
+            ) : null}
+            {child ? <span className="sidebar-pinned-item-label">{branch}</span> : renderGroupLabel(project)}
+          </button>
+          {canClose ? (
+            <button
+              type="button"
+              className="sidebar-open-item-close"
+              title={t("sidebar.closeProject")}
+              aria-label={`${t("sidebar.closeProject")} ${label}`}
+              onClick={() => onCloseProject(project.key)}
+            >
+              <CloseIcon size={14} />
+            </button>
+          ) : null}
+        </div>
+      );
+    };
+
+    return (
+      <div
+        key={parent.key}
+        className={`sidebar-worktree-tree${dragging ? " sidebar-worktree-tree--dragging" : ""}${dragOver ? ` sidebar-worktree-tree--drop-${sourceIndex < index ? "after" : "before"}` : ""}`}
+        onDragOver={(event) => handleDragOverItem(event, parent.key, source)}
+        onDrop={(event) => handleDropOnItem(event, parent.key, source)}
+      >
+        {renderRow(parent)}
+        {children.length > 0 ? (
+          <div id={childrenId} className="sidebar-worktree-children" hidden={!expanded}>
+            {children.map((child) => renderRow(child, true))}
+          </div>
+        ) : null}
+      </div>
+    );
+  };
+
   return (
-    <aside className="sidebar">
+    <aside id="app-sidebar" className="sidebar">
       <div className="sidebar-brand">
         <img className="sidebar-brand-icon" src={appIcon} alt="" />
         <div className="sidebar-brand-copy">
@@ -305,6 +396,7 @@ export function Sidebar({
         </div>
         <button
           type="button"
+          id="sidebar-collapse"
           className="sidebar-collapse-button"
           onClick={onCollapseToggle}
           aria-label={isSidebarCollapsed ? t("sidebar.expand") : t("sidebar.collapse")}
@@ -315,7 +407,7 @@ export function Sidebar({
         </button>
       </div>
 
-      <nav className="sidebar-menu">
+      <nav className="sidebar-menu" onScroll={() => setFocusHint(null)}>
         <button
           type="button"
           className={`sidebar-link ${activeView === "dashboard" ? "active" : ""}`}
@@ -349,7 +441,7 @@ export function Sidebar({
           </button>
         </div>
 
-        {visiblePinnedGroups.length > 0 ? (
+        {pinnedTrees.length > 0 || dragState?.source === "open" ? (
           <div
             className={`sidebar-section sidebar-pinned-section ${isDraggingOverPinned ? "sidebar-section--drop-target" : ""}`}
             onDragOver={handleDragOverPinned}
@@ -357,44 +449,14 @@ export function Sidebar({
             onDrop={handleDropOnPinned}
           >
             <div className="sidebar-section-list">
-              {visiblePinnedGroups.map((group) => {
-                const initial = group.title.charAt(0).toUpperCase();
-                const isBeingDraggedOver = dragState?.source === "pinned" && dragOverKey === group.key;
-                const isBeingDragged = dragState?.source === "pinned" && dragState.key === group.key;
-                return (
-                  <div
-                    key={group.key}
-                    className={`sidebar-pinned-item ${isBeingDraggedOver ? "sidebar-pinned-item--drag-over" : ""} ${isBeingDragged ? "sidebar-pinned-item--dragging" : ""}`}
-                    onDragOver={(e) => handleDragOverItem(e, group.key, "pinned")}
-                    onDrop={(e) => handleDropOnItem(e, group.key, "pinned")}
-                  >
-                    <button
-                      type="button"
-                      draggable
-                      className={`sidebar-link ${activeView === group.key ? "active" : ""}`}
-                      title={getGroupTooltip(group)}
-                      onClick={() => handleOpenProject(group.key)}
-                      onContextMenu={(e) => handleProjectContextMenu(e, group)}
-                      onPointerDown={() => { suppressClickRef.current = false; }}
-                      onDragStart={(e) => handleDragStart(group.key, "pinned", e)}
-                      onDragEnd={handleDragEnd}
-                    >
-                      <span className="sidebar-link-icon sidebar-pinned-initial">
-                        {initial}
-                        <span className="sidebar-pin-badge" aria-hidden="true">
-                          <PinIcon size={9} />
-                        </span>
-                      </span>
-                      {renderGroupLabel(group)}
-                    </button>
-                  </div>
-                );
-              })}
+              {pinnedTrees.length > 0
+                ? pinnedTrees.map((tree, index) => renderTree(tree, "pinned", index))
+                : <span className="sidebar-worktree-pin-target" title={t("sidebar.pinnedProjects")}><PinIcon size={14} /></span>}
             </div>
           </div>
         ) : null}
 
-        {openGroups.length > 0 ? (
+        {openTrees.length > 0 ? (
           <>
             {/* 分隔線列：左側線條 + 右側全部關閉按鈕（collapsed 時按鈕淡出、只留分隔線） */}
             <div className="sidebar-open-section-header">
@@ -410,43 +472,7 @@ export function Sidebar({
             </div>
 
             <div className="sidebar-section-list">
-              {openGroups.map((group) => {
-                const initial = group.title.charAt(0).toUpperCase();
-                const isBeingDraggedOver = dragState?.source === "open" && dragOverKey === group.key;
-                const isBeingDragged = dragState?.source === "open" && dragState.key === group.key;
-                return (
-                  <div
-                    key={group.key}
-                    className={`sidebar-open-item ${isBeingDraggedOver ? "sidebar-open-item--drag-over" : ""} ${isBeingDragged ? "sidebar-open-item--dragging" : ""}`}
-                    onDragOver={(e) => handleDragOverItem(e, group.key, "open")}
-                    onDrop={(e) => handleDropOnItem(e, group.key, "open")}
-                  >
-                    <button
-                      type="button"
-                      draggable
-                      className={`sidebar-link sidebar-open-item-label ${activeView === group.key ? "active" : ""}`}
-                      title={getGroupTooltip(group)}
-                      onClick={() => handleOpenProject(group.key)}
-                      onContextMenu={(e) => handleProjectContextMenu(e, group)}
-                      onPointerDown={() => { suppressClickRef.current = false; }}
-                      onDragStart={(e) => handleDragStart(group.key, "open", e)}
-                      onDragEnd={handleDragEnd}
-                    >
-                      <span className="sidebar-link-icon sidebar-pinned-initial">{initial}</span>
-                      {renderGroupLabel(group)}
-                    </button>
-                    <button
-                      type="button"
-                      className="sidebar-open-item-close"
-                      title={t("sidebar.closeProject")}
-                      aria-label={`${t("sidebar.closeProject")} ${group.title}`}
-                      onClick={(e) => { e.stopPropagation(); onCloseProject(group.key); }}
-                    >
-                      <CloseIcon size={14} />
-                    </button>
-                  </div>
-                );
-              })}
+              {openTrees.map((tree, index) => renderTree(tree, "open", index))}
             </div>
           </>
         ) : null}
@@ -497,6 +523,18 @@ export function Sidebar({
         </div>
       </footer>
       {renderProjectMenu()}
+      <SidebarResizeHandle collapsed={isSidebarCollapsed} onCollapseToggle={onCollapseToggle} />
+      {focusHint && createPortal(
+        <div
+          id="sidebar-project-hint"
+          role="tooltip"
+          className="sidebar-project-hint"
+          style={{ top: focusHint.top, left: focusHint.left }}
+        >
+          {focusHint.text}
+        </div>,
+        document.body,
+      )}
     </aside>
   );
 }

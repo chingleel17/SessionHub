@@ -58,6 +58,14 @@ import { getSessionStatsDirectories, loadSessionStats, SESSION_STATS_STALE_TIME,
 import { isConsistentAnalyticsSnapshot, restrictAnalyticsProviders, selectAnalyticsSnapshot, type RetainedAnalyticsSnapshot } from "./utils/analyticsWorkspace";
 import { parseTaskProgress } from "./utils/parseTaskProgress";
 import { rebuildPinnedProjectOrder } from "./utils/reorderPinnedProjects";
+import {
+  buildSidebarProjects,
+  migratePinnedProjectKeys,
+  normalizePath,
+  reorderOpenProjectGroups,
+  sidebarProjectSections,
+} from "./utils/sidebarWorktrees";
+import { useSidebarPreference } from "./hooks/useSidebarPreference";
 import { resolveErrorMessage } from "./utils/resolveErrorMessage";
 import { withTimeout } from "./utils/withTimeout";
 import { createCodexResetCreditConfirmation } from "./utils/codexResetConfirmation";
@@ -95,22 +103,8 @@ import { UsageAnalyticsView } from "./components/UsageAnalyticsView";
 const PROJECT_SCAN_TIMEOUT_MS = 30_000;
 const QUOTA_REFRESH_TIMEOUT_MS = 120_000;
 
-function normalizePath(path: string): string {
-  // Windows 路徑大小寫不敏感，正規化為小寫用於分組比對
-  return path.replace(/\//g, "\\").toLowerCase();
-}
-
 function formatDisplayPath(path: string): string {
   return path.replace(/^[a-z]:/, (drive) => drive.toUpperCase());
-}
-
-// 舊格式 key 為 `path:branch`，切換分支會使釘選失效；新格式僅以工作目錄為準。
-// git worktree 的 `rev-parse --show-toplevel` 會回傳 worktree 自身路徑，因此不同 worktree 天然分開。
-function normalizePinnedProjectKey(projectKey: string): string {
-  const branchSeparatorIndex = projectKey.lastIndexOf(":");
-  const projectPath =
-    branchSeparatorIndex <= 1 ? projectKey : projectKey.slice(0, branchSeparatorIndex);
-  return normalizePath(projectPath);
 }
 
 function getProjectKey(session: SessionInfo, uncategorizedLabel: string): string {
@@ -213,6 +207,7 @@ function buildProjectGroups(sessions: SessionInfo[], uncategorizedLabel: string,
       title,
       pathLabel: displayPath,
       branchLabel: getProjectBranchLabel(groupedSessions),
+      gitMainWorktree: groupedSessions.find((session) => session.gitMainWorktree)?.gitMainWorktree,
       sessions: groupedSessions.sort((a, b) =>
         (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""),
       ),
@@ -282,6 +277,7 @@ function App() {
   const queryClient = useQueryClient();
 
   const [openProjectKeys, setOpenProjectKeys] = useState<string[]>([]);
+  const openedProjectDetails = useRef(new Map<string, ProjectGroup>());
   const [activeView, setActiveView] = useState<string>("dashboard");
   const [analyticsSourceTarget, setAnalyticsSourceTarget] = useState<SessionIdentity | null>(null);
   const [analyticsQueryByScope, setAnalyticsQueryByScope] = useState<Record<string, AnalyticsQuery>>({});
@@ -292,12 +288,8 @@ function App() {
   const [analyticsPageSize, setAnalyticsPageSize] = useState(10);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [showEmptySessions, setShowEmptySessions] = useState(false);
-  const [pinnedProjects, setPinnedProjects] = useState<string[]>([]);
-  const pinnedProjectsRef = useRef<string[]>([]);
-  const pinnedPersistedProjectsRef = useRef<string[]>([]);
-  const pinnedSaveQueueRef = useRef<Promise<boolean>>(Promise.resolve(true));
-  const pinnedSaveRequestRef = useRef(0);
-  const pinnedSavePendingCountRef = useRef(0);
+  const [temporarilyExpandedGroups, setTemporarilyExpandedGroups] = useState<string[]>([]);
+  const attemptedPinMigrationRef = useRef<string | null>(null);
 
   const [activePlanSessionId, setActivePlanSessionId] = useState<string | null>(null);
   const [planDraft, setPlanDraft] = useState("");
@@ -546,18 +538,6 @@ function App() {
   });
 
   useEffect(() => {
-    if (settingsQuery.data && pinnedSavePendingCountRef.current === 0) {
-      // 舊格式多分支 key 正規化後會塌成同一個 path，需去重避免釘選區重複項目
-      const nextPinnedProjects = [
-        ...new Set((settingsQuery.data.pinnedProjects ?? []).map(normalizePinnedProjectKey)),
-      ];
-      pinnedProjectsRef.current = nextPinnedProjects;
-      pinnedPersistedProjectsRef.current = nextPinnedProjects;
-      setPinnedProjects(nextPinnedProjects);
-    }
-  }, [settingsQuery.data]);
-
-  useEffect(() => {
     try {
       const raw = window.localStorage.getItem("agents-global-prefs");
       if (!raw) return;
@@ -708,7 +688,6 @@ function App() {
     providerIntegrationMutation,
   } = useAppSettingsForm({
     settingsQuery,
-    pinnedProjects,
     showToast,
     t,
     onSettingsSaved: (next, effects) => {
@@ -732,41 +711,16 @@ function App() {
     },
   });
 
-  const enqueuePinnedProjectsSave = (next: string[]): Promise<boolean> => {
-    const requestId = ++pinnedSaveRequestRef.current;
-    const settings = buildSettingsPayload({ pinnedProjects: next });
-    pinnedSavePendingCountRef.current += 1;
-
-    const saveTask = async (): Promise<boolean> => {
-      try {
-        await invoke("save_settings", { settings });
-      } catch (error) {
-        if (requestId === pinnedSaveRequestRef.current) {
-          const rollback = pinnedPersistedProjectsRef.current;
-          pinnedProjectsRef.current = rollback;
-          setPinnedProjects(rollback);
-          showToast(resolveErrorMessage(error, t("toast.pinnedProjectsSaveFailed")));
-        }
-        pinnedSavePendingCountRef.current -= 1;
-        return false;
-      }
-
-      pinnedPersistedProjectsRef.current = next;
-      pinnedSavePendingCountRef.current -= 1;
-      if (requestId === pinnedSaveRequestRef.current) {
-        try {
-          await queryClient.invalidateQueries({ queryKey: ["settings"] });
-        } catch (error) {
-          console.warn("[pinned-projects] settings refresh failed:", error);
-        }
-      }
-      return true;
-    };
-
-    const queuedSave = pinnedSaveQueueRef.current.then(saveTask, saveTask);
-    pinnedSaveQueueRef.current = queuedSave;
-    return queuedSave;
-  };
+  const { value: savedPinKeys, update: updatePinKeys } = useSidebarPreference(
+    settingsQuery.data ? settingsQuery.data.pinnedProjects ?? [] : undefined,
+    (pinnedProjects) => invoke("save_sidebar_preferences", { pinnedProjects }),
+    (error) => showToast(resolveErrorMessage(error, t("toast.pinnedProjectsSaveFailed"))),
+  );
+  const { value: collapsedWorktreeGroups, update: updateCollapsedGroups } = useSidebarPreference(
+    settingsQuery.data ? settingsQuery.data.collapsedWorktreeGroups ?? [] : undefined,
+    (collapsedWorktreeGroups) => invoke("save_sidebar_preferences", { collapsedWorktreeGroups }),
+    (error) => showToast(resolveErrorMessage(error, t("toast.worktreeCollapseSaveFailed"))),
+  );
 
   const showSessionSourceError = (error: unknown) => {
     const sourceErrorKey = sessionSourceErrorKey(error);
@@ -862,44 +816,6 @@ function App() {
     },
   });
 
-  const togglePinProject = async (projectKey: string) => {
-    const previous = pinnedProjectsRef.current;
-    const next = previous.includes(projectKey)
-      ? previous.filter((key) => key !== projectKey)
-      : [...previous, projectKey];
-    pinnedProjectsRef.current = next;
-    setPinnedProjects(next);
-    return enqueuePinnedProjectsSave(next);
-  };
-
-  const pinProject = async (projectKey: string) => {
-    const previous = pinnedProjectsRef.current;
-    if (previous.includes(projectKey)) return true;
-    const next = [...previous, projectKey];
-    pinnedProjectsRef.current = next;
-    setPinnedProjects(next);
-    return enqueuePinnedProjectsSave(next);
-  };
-
-  const clearOpenProjects = () => {
-    const nonPinned = openProjectKeys.filter((k) => !pinnedProjects.includes(k));
-    if (analyticsSourceProject && nonPinned.includes(analyticsSourceProject.key)) setAnalyticsSourceTarget(null);
-    setOpenProjectKeys((v) => v.filter((k) => pinnedProjects.includes(k)));
-    if (nonPinned.includes(activeView)) setActiveView("dashboard");
-  };
-
-  const reorderOpenProjects = (newNonPinnedKeys: string[]) => {
-    setOpenProjectKeys((v) => {
-      const pinnedKeys = v.filter((k) => pinnedProjects.includes(k));
-      return [...pinnedKeys, ...newNonPinnedKeys];
-    });
-  };
-
-  const pinProjectViaDrag = async (key: string) => {
-    await pinProject(key);
-  };
-
-
   const uncategorizedLabel = t("session.uncategorized");
 
   const groupedProjects = useMemo(
@@ -921,41 +837,91 @@ function App() {
     [analyticsSourceProject, groupedProjects, showArchivedSessions],
   );
 
-  const reorderPinnedProjects = (nextVisibleKeys: string[]) => {
-    const current = pinnedProjectsRef.current;
-    const visibleKeys = current.filter((projectKey) =>
-      groupedProjects.some((project) => project.key === projectKey),
-    );
-    const next = rebuildPinnedProjectOrder(current, visibleKeys, nextVisibleKeys);
-    const hasChanged = next.length !== current.length || next.some((key, index) => key !== current[index]);
-    if (!hasChanged) return;
-
-    pinnedProjectsRef.current = next;
-    setPinnedProjects(next);
-    void enqueuePinnedProjectsSave(next);
-  };
-
-  const projectPickerCandidates = useMemo(() => {
-    const excludedKeys = new Set([...pinnedProjects, ...openProjectKeys]);
-    return groupedProjects.filter((project) => !excludedKeys.has(project.key));
-  }, [groupedProjects, openProjectKeys, pinnedProjects]);
+  const sidebarProjects = useMemo(() => {
+    const projects = new Map(navigationProjects.map((project) => [project.key, project]));
+    for (const key of openProjectKeys) {
+      const previous = openedProjectDetails.current.get(key);
+      if (!projects.has(key) && previous) projects.set(key, { ...previous, sessions: [], updatedAtLabel: "" });
+    }
+    return buildSidebarProjects([...projects.values()]);
+  }, [navigationProjects, openProjectKeys]);
+  const { byKey, groupKeys, trees } = sidebarProjects;
+  useEffect(() => {
+    const next = new Map<string, ProjectGroup>();
+    for (const key of openProjectKeys) {
+      const project = byKey.get(key);
+      if (project) next.set(key, project);
+    }
+    openedProjectDetails.current = next;
+  }, [byKey, openProjectKeys]);
+  const pinnedProjects = migratePinnedProjectKeys(savedPinKeys, groupKeys);
+  const { pinnedTrees, openTrees } = sidebarProjectSections(sidebarProjects, pinnedProjects, openProjectKeys);
+  const groupKeyFor = (projectKey: string) => groupKeys.get(projectKey) ?? projectKey;
+  const isProjectPinned = (projectKey: string) => pinnedProjects.includes(groupKeyFor(projectKey));
 
   useEffect(() => {
-    const availableProjectKeys = new Set(navigationProjects.map((project) => project.key));
-    const normalizedPinnedKeys = pinnedProjects.filter((projectKey) => availableProjectKeys.has(projectKey));
+    if (pinnedProjects.length === savedPinKeys.length
+        && pinnedProjects.every((key, index) => key === savedPinKeys[index])) return;
+    const migration = JSON.stringify([savedPinKeys, pinnedProjects]);
+    if (attemptedPinMigrationRef.current === migration) return;
+    attemptedPinMigrationRef.current = migration;
+    void updatePinKeys((previous) => migratePinnedProjectKeys(previous, groupKeys));
+  }, [groupKeys, pinnedProjects, savedPinKeys, updatePinKeys]);
 
+  const updateProjectPin = (projectKey: string, toggle: boolean) =>
+    updatePinKeys((previous) => {
+      const keys = migratePinnedProjectKeys(previous, groupKeys);
+      const key = groupKeyFor(projectKey);
+      if (!keys.includes(key)) return [...keys, key];
+      return toggle ? keys.filter((pinnedKey) => pinnedKey !== key) : keys;
+    });
+
+  const reorderPinnedProjects = (nextVisibleKeys: string[]) => {
+    void updatePinKeys((previous) => {
+      const keys = migratePinnedProjectKeys(previous, groupKeys);
+      return rebuildPinnedProjectOrder(keys, keys.filter((key) => trees.has(key)), nextVisibleKeys);
+    });
+  };
+
+  const toggleWorktreeGroup = (key: string) => {
+    const shouldCollapse = !collapsedWorktreeGroups.includes(key) || temporarilyExpandedGroups.includes(key);
+    setTemporarilyExpandedGroups((groups) => groups.filter((group) => group !== key));
+    void updateCollapsedGroups((groups) => shouldCollapse
+      ? [...new Set([...groups, key])]
+      : groups.filter((group) => group !== key));
+  };
+
+  const clearOpenProjects = () => {
+    if (analyticsSourceProject && !isProjectPinned(analyticsSourceProject.key)) setAnalyticsSourceTarget(null);
+    setOpenProjectKeys((current) => current.filter(isProjectPinned));
+    if (openProjectKeys.includes(activeView) && !isProjectPinned(activeView)) setActiveView("dashboard");
+  };
+
+  const openProjectTab = useCallback((projectKey: string, mainWorktree?: string | null) => {
+    const key = mainWorktree ? normalizePath(mainWorktree) : groupKeys.get(projectKey);
+    if (key && key !== projectKey) {
+      setTemporarilyExpandedGroups((groups) => groups.includes(key) ? groups : [...groups, key]);
+    }
+    setOpenProjectKeys((current) => current.includes(projectKey) ? current : [...current, projectKey]);
+    setActiveView(projectKey);
+  }, [groupKeys]);
+
+  const navigateToView = useCallback((view: string) => {
+    if (byKey.has(view)) openProjectTab(view);
+    else setActiveView(view);
+  }, [byKey, openProjectTab]);
+
+  const projectPickerCandidates = groupedProjects.filter((project) => {
+    const isHiddenChild = groupKeyFor(project.key) !== project.key
+      && collapsedWorktreeGroups.includes(groupKeyFor(project.key))
+      && !temporarilyExpandedGroups.includes(groupKeyFor(project.key));
+    return isHiddenChild || !isProjectPinned(project.key) && !openProjectKeys.includes(project.key);
+  });
+
+  useEffect(() => {
     setOpenProjectKeys((current) => {
-      const normalizedCurrent = current.filter((projectKey) => availableProjectKeys.has(projectKey));
-      const next = [...new Set([...normalizedPinnedKeys, ...normalizedCurrent])];
-
-      if (
-        next.length === current.length &&
-        next.every((projectKey, index) => projectKey === current[index])
-      ) {
-        return current;
-      }
-
-      return next;
+      const next = current.filter((projectKey) => byKey.has(projectKey));
+      return next.length === current.length ? current : next;
     });
 
     if (
@@ -963,16 +929,13 @@ function App() {
       activeView !== "analytics" &&
       activeView !== "agents-global" &&
       activeView !== "settings" &&
-      !availableProjectKeys.has(activeView)
+      !byKey.has(activeView)
     ) {
       setActiveView("dashboard");
     }
-  }, [activeView, navigationProjects, pinnedProjects]);
+  }, [activeView, byKey]);
 
-  const activeProject = useMemo(
-    () => navigationProjects.find((p) => p.key === activeView) ?? null,
-    [activeView, navigationProjects],
-  );
+  const activeProject = byKey.get(activeView) ?? null;
   const isProjectAnalyticsActive = activeProject !== null
     && getProjectSubTabState(activeProject.key).activeSubTab === "analytics";
   const isAnalyticsWorkspaceActive = activeView === "analytics" || isProjectAnalyticsActive;
@@ -1185,7 +1148,7 @@ function App() {
     refreshProjectPlansSpecs,
     setRealtimeStatus,
     setLastRealtimeSyncAt,
-    setActiveView,
+    setActiveView: navigateToView,
     showToast,
     planReloadedToast: t("toast.planReloaded"),
   });
@@ -1680,12 +1643,12 @@ function App() {
       const status = activityStatusMap.get(notif.id);
       if (notif.type === "waiting" && status?.status !== "waiting") return;
       const projectKey = getProjectKey(session, uncategorizedLabel);
-      setActiveView(projectKey);
+      openProjectTab(projectKey, session.gitMainWorktree);
       lastNotificationSessionRef.current = null;
       lastInterventionSessionRef.current = null;
     });
     return () => { unlistenPromise.then((fn) => fn()); };
-  }, [sessionsQuery.data, activityStatusMap, uncategorizedLabel]);
+  }, [sessionsQuery.data, activityStatusMap, uncategorizedLabel, openProjectTab]);
 
   // overlay 提醒卡片點擊後聚焦主視窗並導航至對應 session（intervention-registry 常駐提醒）
   useEffect(() => {
@@ -2067,11 +2030,6 @@ function App() {
     [planDraft],
   );
 
-  const openProjectTab = (projectKey: string) => {
-    setOpenProjectKeys((v) => (v.includes(projectKey) ? v : [...v, projectKey]));
-    setActiveView(projectKey);
-  };
-
   const handleOpenFullAnalytics = () => {
     if (dashboardAnalyticsQuery) {
       setAnalyticsQueryByScope((previous) => ({
@@ -2126,7 +2084,7 @@ function App() {
       setAnalyticsSourceTarget({ provider, id: sessionId });
       handleSubTabStateChange(projectKey, { ...getProjectSubTabState(projectKey), activeSubTab: "sessions" });
     }
-    openProjectTab(projectKey);
+    openProjectTab(projectKey, session.gitMainWorktree);
   };
 
   const closeProjectPicker = useCallback(() => {
@@ -2142,7 +2100,7 @@ function App() {
   const handlePinProjectFromPicker = (projectKey: string) => {
     if (projectPickerBusyKey) return;
     setProjectPickerBusyKey(projectKey);
-    void pinProject(projectKey)
+    void updateProjectPin(projectKey, false)
       .then((saved) => {
         if (saved) closeProjectPicker();
       })
@@ -2564,17 +2522,19 @@ function App() {
         realtimeStatus={realtimeStatus}
         lastRealtimeSyncAt={lastRealtimeSyncAt}
         sessionsIsFetching={sessionsQuery.isFetching}
-        pinnedProjects={pinnedProjects}
-        projectGroups={navigationProjects}
+        pinnedTrees={pinnedTrees}
+        openTrees={openTrees}
+        collapsedGroupKeys={collapsedWorktreeGroups.filter((key) => !temporarilyExpandedGroups.includes(key))}
         openProjectKeys={openProjectKeys}
-        onNavigate={(view) => setActiveView(view)}
+        onNavigate={navigateToView}
         onOpenProject={openProjectTab}
          onCloseProject={closeProjectTab}
          onClearOpenProjects={clearOpenProjects}
-         onReorderOpenProjects={reorderOpenProjects}
+         onReorderOpenProjects={(keys) => setOpenProjectKeys((current) => reorderOpenProjectGroups(current, keys, groupKeys))}
          onReorderPinnedProjects={reorderPinnedProjects}
-         onPinProject={(key) => void pinProjectViaDrag(key)}
-         onTogglePinProject={(key) => void togglePinProject(key)}
+         onPinProject={(key) => void updateProjectPin(key, false)}
+         onTogglePinProject={(key) => void updateProjectPin(key, true)}
+         onToggleWorktreeGroup={toggleWorktreeGroup}
          onOpenProjectFolder={handleOpenPathExternal}
          onCopyProjectPath={handleCopyProjectPath}
          onCollapseToggle={() => setIsSidebarCollapsed((v) => !v)}
@@ -2776,8 +2736,8 @@ function App() {
               onUnarchive={handleUnarchiveSession}
               onDelete={handleDeleteSession}
               onDeleteEmptySessions={() => handleDeleteEmptySessions(deletableEmptySessionCount)}
-              isPinned={pinnedProjects.includes(activeProject.key)}
-              onTogglePin={() => void togglePinProject(activeProject.key)}
+              isPinned={isProjectPinned(activeProject.key)}
+              onTogglePin={() => void updateProjectPin(activeProject.key, true)}
               sessionStats={sessionStatsMap}
               sessionStatsLoading={sessionStatsLoadingMap}
               sessionTodos={sessionTodosMap}
@@ -3022,6 +2982,7 @@ function App() {
           onClose={closeProjectPicker}
           onOpenProject={handleOpenProjectFromPicker}
           onPinProject={handlePinProjectFromPicker}
+          isProjectPinned={isProjectPinned}
         />
       ) : null}
 

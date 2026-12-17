@@ -1,4 +1,10 @@
-## ADDED Requirements
+# App Theme
+
+## Purpose
+
+定義 SessionHub 的品牌視覺、深淺主題色彩、表面材質、圓角與互動效果，讓各頁面和共用元件使用一致的設計規範。
+
+## Requirements
 
 ### Requirement: 應用程式 Icon 與品牌視覺
 

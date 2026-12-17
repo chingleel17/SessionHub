@@ -58,7 +58,6 @@ function upsertProviderIntegrationStatus(
 
 interface UseAppSettingsFormParams {
   settingsQuery: UseQueryResult<AppSettings>;
-  pinnedProjects: string[];
   showToast: (message: string) => void;
   t: (key: MessageKey, params?: Record<string, string | number>) => string;
   onSettingsSaved: (next: AppSettings, effects: SettingsSaveEffects) => void;
@@ -66,7 +65,6 @@ interface UseAppSettingsFormParams {
 
 export function useAppSettingsForm({
   settingsQuery,
-  pinnedProjects,
   showToast,
   t,
   onSettingsSaved,
@@ -108,7 +106,6 @@ export function useAppSettingsForm({
       terminalPath: merged.terminalPath?.trim() || null,
       terminalLauncher: merged.terminalLauncher?.trim() || "shell",
       externalEditorPath: merged.externalEditorPath?.trim() || null,
-      pinnedProjects: overrides.pinnedProjects ?? pinnedProjects,
       antigravityRoot: merged.antigravityRoot.trim(),
       hookScriptsPath: merged.hookScriptsPath.trim(),
       agentsSourceRoot: merged.agentsSourceRoot.trim(),

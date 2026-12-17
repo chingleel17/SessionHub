@@ -396,6 +396,7 @@ mod tests {
             provider: "copilot".to_string(),
             cwd: Some("D:\\fixture".to_string()),
             repo_root: None,
+            git_main_worktree: None,
             repo_name: None,
             git_branch: None,
             summary: None,

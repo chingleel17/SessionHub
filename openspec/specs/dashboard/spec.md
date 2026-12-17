@@ -1,4 +1,10 @@
-## ADDED Requirements
+# Dashboard
+
+## Purpose
+
+定義 SessionHub 首頁的最近活動、專案卡片、跨平台統計與視圖切換，讓使用者能掌握各專案的工作階段和使用情形。
+
+## Requirements
 
 ### Requirement: 最近活動顯示限制與專案標籤
 

@@ -30,6 +30,8 @@ pub(crate) struct SessionInfo {
     pub(crate) provider: String,
     pub(crate) cwd: Option<String>,
     pub(crate) repo_root: Option<String>,
+    #[serde(default)]
+    pub(crate) git_main_worktree: Option<String>,
     pub(crate) repo_name: Option<String>,
     pub(crate) git_branch: Option<String>,
     pub(crate) summary: Option<String>,

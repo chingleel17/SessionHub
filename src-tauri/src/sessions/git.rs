@@ -69,6 +69,46 @@ fn resolve_git_branch(cwd: &Path) -> Option<String> {
     run_git_command(cwd, &["rev-parse", "--short", "HEAD"])
 }
 
+fn parse_main_worktree(output: &str, repo_root: &str) -> Option<(String, bool)> {
+    let mut records = output.split("\0\0").map(|record| record.split('\0'));
+    let mut main = records.next()?;
+    let main_path = main.next()?.strip_prefix("worktree ")?;
+    let main_flags: Vec<_> = main.collect();
+    if main_flags.contains(&"bare") || !Path::new(main_path).is_dir() {
+        return None;
+    }
+    let main_path = normalize_display_path(Path::new(main_path));
+    let same_root = |path: &str| {
+        if cfg!(windows) {
+            path.to_lowercase() == repo_root.to_lowercase()
+        } else {
+            path == repo_root
+        }
+    };
+    if same_root(&main_path) {
+        return Some((main_path, main_flags.contains(&"detached")));
+    }
+    for mut record in records {
+        if let Some(path) = record
+            .next()
+            .and_then(|field| field.strip_prefix("worktree "))
+        {
+            if same_root(&normalize_display_path(Path::new(path))) {
+                return Some((main_path, record.any(|field| field == "detached")));
+            }
+        }
+    }
+    None
+}
+
+fn resolve_main_worktree(repo_root: &str) -> Option<(String, bool)> {
+    let output = run_git_command(
+        Path::new(repo_root),
+        &["worktree", "list", "--porcelain", "-z"],
+    )?;
+    parse_main_worktree(&output, repo_root)
+}
+
 pub(crate) fn resolve_git_metadata(cwd: &str) -> Option<GitMetadata> {
     let cwd_path = Path::new(cwd);
     if !cwd_path.exists() {
@@ -95,8 +135,10 @@ pub(crate) fn resolve_git_metadata(cwd: &str) -> Option<GitMetadata> {
 
 pub(crate) fn enrich_sessions_with_git_metadata(sessions: &mut [SessionInfo]) {
     let mut cache: HashMap<String, Option<GitMetadata>> = HashMap::new();
+    let mut worktree_cache = HashMap::new();
 
     for session in sessions {
+        session.git_main_worktree = None;
         let Some(cwd) = session
             .cwd
             .as_deref()
@@ -111,9 +153,18 @@ pub(crate) fn enrich_sessions_with_git_metadata(sessions: &mut [SessionInfo]) {
             .or_insert_with(|| resolve_git_metadata(cwd));
 
         if let Some(metadata) = metadata.as_ref() {
+            let worktree = worktree_cache
+                .entry(metadata.repo_root.clone())
+                .or_insert_with(|| resolve_main_worktree(&metadata.repo_root));
             session.repo_root = Some(metadata.repo_root.clone());
             session.repo_name = Some(metadata.repo_name.clone());
             session.git_branch = metadata.git_branch.clone();
+            if let Some((main_path, detached)) = worktree {
+                session.git_main_worktree = Some(main_path.clone());
+                if *detached && main_path != &metadata.repo_root {
+                    session.git_branch = None;
+                }
+            }
         }
     }
 }

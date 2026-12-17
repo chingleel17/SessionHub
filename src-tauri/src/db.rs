@@ -163,6 +163,7 @@ pub(crate) fn init_db(connection: &Connection) -> Result<(), String> {
                 provider TEXT NOT NULL DEFAULT 'copilot',
                 cwd TEXT,
                 repo_root TEXT,
+                git_main_worktree TEXT,
                 repo_name TEXT,
                 git_branch TEXT,
                 summary TEXT,
@@ -231,6 +232,7 @@ pub(crate) fn init_db(connection: &Connection) -> Result<(), String> {
 
     for (column_name, sql_type) in [
         ("repo_root", "TEXT"),
+        ("git_main_worktree", "TEXT"),
         ("repo_name", "TEXT"),
         ("git_branch", "TEXT"),
     ] {
@@ -1910,6 +1912,7 @@ pub(crate) fn load_sessions_cache_from_db(
         provider: String,
         cwd: Option<String>,
         repo_root: Option<String>,
+        git_main_worktree: Option<String>,
         repo_name: Option<String>,
         git_branch: Option<String>,
         summary: Option<String>,
@@ -1926,12 +1929,12 @@ pub(crate) fn load_sessions_cache_from_db(
     let mut sessions = Vec::new();
     let query = if provider.is_some() {
         "SELECT session_id, provider, cwd, repo_root, repo_name, git_branch, summary, summary_count, created_at, updated_at, \
-                session_dir, parse_error, is_archived, has_plan, has_events \
+                session_dir, parse_error, is_archived, has_plan, has_events, git_main_worktree \
          FROM sessions_cache \
          WHERE provider = ?1"
     } else {
         "SELECT session_id, provider, cwd, repo_root, repo_name, git_branch, summary, summary_count, created_at, updated_at, \
-                session_dir, parse_error, is_archived, has_plan, has_events \
+                session_dir, parse_error, is_archived, has_plan, has_events, git_main_worktree \
          FROM sessions_cache"
     };
 
@@ -1959,6 +1962,7 @@ pub(crate) fn load_sessions_cache_from_db(
                     is_archived: row.get(12)?,
                     has_plan: row.get(13)?,
                     has_events: row.get(14)?,
+                    git_main_worktree: row.get(15)?,
                 })
             })
             .map_err(|error| format!("failed to query sessions_cache: {error}"))?;
@@ -1987,6 +1991,7 @@ pub(crate) fn load_sessions_cache_from_db(
                     is_archived: row.get(12)?,
                     has_plan: row.get(13)?,
                     has_events: row.get(14)?,
+                    git_main_worktree: row.get(15)?,
                 })
             })
             .map_err(|error| format!("failed to query sessions_cache: {error}"))?;
@@ -2010,6 +2015,7 @@ pub(crate) fn load_sessions_cache_from_db(
             provider: row.provider,
             cwd: row.cwd,
             repo_root: row.repo_root,
+            git_main_worktree: row.git_main_worktree,
             repo_name: row.repo_name,
             git_branch: row.git_branch,
             summary: row.summary,
@@ -2188,9 +2194,9 @@ pub(crate) fn save_scanned_sessions_cache(
                 "
                 INSERT INTO sessions_cache (
                     session_id, provider, cwd, repo_root, repo_name, git_branch, summary, summary_count, created_at, updated_at,
-                    session_dir, parse_error, is_archived, has_plan, has_events
+                    session_dir, parse_error, is_archived, has_plan, has_events, git_main_worktree
                 )
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
                 ",
             )
             .map_err(|error| format!("failed to prepare sessions_cache insert: {error}"))?;
@@ -2218,7 +2224,8 @@ pub(crate) fn save_scanned_sessions_cache(
                     if session.parse_error { 1 } else { 0 },
                     if session.is_archived { 1 } else { 0 },
                     if session.has_plan { 1 } else { 0 },
-                    if session.has_events { 1 } else { 0 }
+                    if session.has_events { 1 } else { 0 },
+                    session.git_main_worktree
                 ])
                 .map_err(|error| format!("failed to insert sessions_cache row: {error}"))?;
         }
@@ -2499,6 +2506,7 @@ mod tests {
             provider: "copilot".to_string(),
             cwd: None,
             repo_root: None,
+            git_main_worktree: None,
             repo_name: None,
             git_branch: None,
             summary: Some("summary".to_string()),

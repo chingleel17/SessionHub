@@ -126,6 +126,8 @@ pub(crate) struct AppSettings {
     pub(crate) show_archived: bool,
     #[serde(default)]
     pub(crate) pinned_projects: Vec<String>,
+    #[serde(default)]
+    pub(crate) collapsed_worktree_groups: Vec<String>,
     #[serde(default = "default_enabled_providers")]
     pub(crate) enabled_providers: Vec<String>,
     #[serde(default)]
