@@ -48,7 +48,7 @@
               },
               "min": 90,
               "content": {
-                "mod": "sessionhub-spaces"
+                "mod": "spaces"
               }
             },
             {
@@ -59,7 +59,7 @@
               },
               "min": 90,
               "content": {
-                "mod": "agents-claude-mode"
+                "mod": "agents"
               }
             }
           ]
@@ -68,12 +68,12 @@
           "id": "sidebar-footer",
           "type": "block",
           "size": {
-            "px": 41
+            "px": 69
           },
           "content": {
-            "mod": "sessionhub-status",
+            "mod": "workspace-chrome",
             "props": {
-              "role": "footer"
+              "footer": true
             }
           }
         }

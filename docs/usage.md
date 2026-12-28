@@ -54,13 +54,14 @@
 
 ## Herdr App 整合
 
-偵測到 Herdr App 時，可在設定頁的「Herdr 整合」安裝 `sessionhub` 版面。版面包含三個 mod，不會修改 Herdr 的主版面：
+偵測到 Herdr App 時，可在設定頁的「Herdr 整合」安裝 `sessionhub` 版面。版面包含兩個 mod，不會修改 Herdr 的主版面：
 
 | Mod | 用途 |
 | --- | --- |
 | `sessionhub-openspec` | 在側邊面板查看目前專案的 OpenSpec changes 與任務進度，需要 `openspec` CLI |
 | `sessionhub-status` | 在狀態列顯示額度、agent 數量與待介入提示，額度資料由 SessionHub 提供 |
-| `sessionhub-spaces` | 在 Spaces 側欄顯示 Git 分支 |
+
+側欄的 Spaces、Agents 與底部區塊預設使用 Herdr 內建 mod；在 `sessionhub` 版面改用其他 mod 後，更新整合時會保留選擇與區塊尺寸。
 
 ## 資料位置與隱私
 

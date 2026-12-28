@@ -2082,9 +2082,8 @@ textarea {
 }
 
 .app-shell:not(.sidebar-collapsed) .sidebar-worktree-parent:has(> .sidebar-worktree-toggle) > .sidebar-link {
-  /* 重新分配原有的 12 + 12 + 12px 留白，保留一般專案列的文字寬度。 */
-  padding-inline: 8px 24px;
-  gap: 4px;
+  /* 只在右側預留箭頭空間，圖示與文字沿用一般專案列的起點。 */
+  padding-inline-end: 24px;
 }
 
 .app-shell:not(.sidebar-collapsed) .sidebar-worktree-toggle.ui-icon-button {

@@ -39,12 +39,12 @@
 
 ### Requirement: 安裝與更新 Herdr 整合
 
-系統 SHALL 在使用者觸發安裝或更新時，安裝內建的 `sessionhub-status`、`sessionhub-openspec`、`sessionhub-spaces`、縮圖及 `sessionhub-dracula` 主題，並從內嵌的 SessionHub 版面範本產生 sessionhub 版面。系統 SHALL 保留範本的主題與其他 mod 設定，設定唯一狀態列的本機活動快照路徑，在唯一分頁列的左側加入 OpenSpec 切換按鈕，在工作區右側加入預設隱藏的 OpenSpec 面板，並設定版面縮圖。既有版面中的自訂子區塊 SHALL 依內建父區塊的 ID 合併，保留自訂子區塊的內容及位置；若自訂群組包住內建子區塊，且新版範本仍可在同一父區塊中依原順序容納這些區塊，SHALL 保留群組及其子區塊尺寸。
+系統 SHALL 在使用者觸發安裝或更新時，安裝內建的 `sessionhub-status`、`sessionhub-openspec`、縮圖及 `sessionhub-dracula` 主題，並從內嵌的 SessionHub 版面範本產生 sessionhub 版面。系統 SHALL 保留範本的主題與其他 mod 設定，設定唯一狀態列的本機活動快照路徑，在唯一分頁列的左側加入 OpenSpec 切換按鈕，在工作區右側加入預設隱藏的 OpenSpec 面板，並設定版面縮圖。既有版面中的自訂子區塊 SHALL 依內建父區塊的 ID 合併，保留自訂子區塊的內容及位置；若自訂群組包住內建子區塊，且新版範本仍可在同一父區塊中依原順序容納這些區塊，SHALL 保留群組及其子區塊尺寸。側欄的 Spaces、Agents 與底部區塊 SHALL 預設使用 Herdr 內建 mod，更新時 SHALL 保留使用者在這些區塊選用的 mod 與尺寸；舊版由 SessionHub 提供的側欄區塊 SHALL 改用內建 mod，並移除 `sessionhub-spaces`。
 
 #### Scenario: 首次安裝
 
 - **WHEN** 狀態為「未安裝」且使用者按下安裝
-- **THEN** Herdr 設定資料夾中出現 SessionHub 狀態列、OpenSpec 面板與 Spaces mod、sessionhub 版面、縮圖與 `sessionhub-dracula` 主題
+- **THEN** Herdr 設定資料夾中出現 SessionHub 狀態列與 OpenSpec 面板 mod、sessionhub 版面、縮圖與 `sessionhub-dracula` 主題
 - **AND** 狀態變為「已安裝」
 
 #### Scenario: 更新既有安裝
@@ -91,11 +91,16 @@
 - **AND** 工作區右側有一個預設隱藏、可調整寬度的 OpenSpec 面板，位於 Files／Changes 面板之外
 - **AND** 按鈕與面板各只出現一次
 
-#### Scenario: 顯示 Spaces 狀態
+#### Scenario: 保留使用者選用的側欄 mod
 
-- **WHEN** SessionHub 版面顯示需要介入、出錯或完成的 Space
-- **THEN** Spaces 列保留右側狀態點，並分別以低飽和紅底或藍底標示需要介入／出錯與完成
-- **AND** 選中該列時加上細框，保留狀態底色
+- **WHEN** 使用者將 sessionhub 版面的 Spaces、Agents 或底部區塊改用其他 mod，並更新整合
+- **THEN** 該區塊的 mod 設定與尺寸維持不變
+
+#### Scenario: 更新仍使用舊版側欄的版面
+
+- **WHEN** 既有版面的側欄使用 `sessionhub-spaces` 或由 `sessionhub-status` 繪製的底部，且使用者更新整合
+- **THEN** 這些區塊改用 Herdr 內建 mod
+- **AND** `sessionhub-spaces` 資料夾被移除
 
 ### Requirement: 只異動 SessionHub 擁有的檔案
 
@@ -115,7 +120,7 @@
 #### Scenario: 移除整合
 
 - **WHEN** 使用者按下移除
-- **THEN** SessionHub 狀態列、OpenSpec 面板與 Spaces mod、sessionhub 版面與縮圖被刪除；同名主題只有內容符合內嵌版本時才刪除
+- **THEN** SessionHub 狀態列與 OpenSpec 面板 mod、舊版的 `sessionhub-spaces`、sessionhub 版面與縮圖被刪除；同名主題只有內容符合內嵌版本時才刪除
 - **AND** 狀態變為「未安裝」
 
 ### Requirement: 驗證安裝結果
