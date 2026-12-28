@@ -819,7 +819,7 @@ mod tests {
         use std::io::{Read, Write};
         use std::net::TcpListener;
         use std::sync::{
-            atomic::{AtomicUsize, Ordering},
+            atomic::{AtomicBool, AtomicUsize, Ordering},
             Arc,
         };
         for case in [
@@ -835,13 +835,18 @@ mod tests {
             listener.set_nonblocking(true).unwrap();
             let count = Arc::new(AtomicUsize::new(0));
             let seen = count.clone();
+            let done = Arc::new(AtomicBool::new(false));
+            let stop = done.clone();
             let server = std::thread::spawn(move || {
-                let deadline = std::time::Instant::now() + Duration::from_millis(700);
-                while std::time::Instant::now() < deadline {
+                // 客戶端結束後仍先處理完佇列中的連線，才能驗證沒有重送
+                loop {
+                    let stopping = stop.load(Ordering::SeqCst);
                     if let Ok((mut stream, _)) = listener.accept() {
                         seen.fetch_add(1, Ordering::SeqCst);
+                        // Windows 的連線會繼承 listener 的 non-blocking，未還原會在讀到請求前就回應並中斷連線
+                        stream.set_nonblocking(false).unwrap();
                         stream
-                            .set_read_timeout(Some(Duration::from_millis(200)))
+                            .set_read_timeout(Some(Duration::from_secs(2)))
                             .unwrap();
                         let mut bytes = Vec::new();
                         let mut chunk = [0u8; 1024];
@@ -855,7 +860,7 @@ mod tests {
                             continue;
                         }
                         if case == "timeout" {
-                            std::thread::sleep(Duration::from_millis(200));
+                            std::thread::sleep(Duration::from_secs(1));
                         }
                         let response=match case {
                             "redirect"=>format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{address}/other\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
@@ -864,6 +869,8 @@ mod tests {
                             _=>"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx".into(),
                         };
                         let _ = stream.write_all(response.as_bytes());
+                    } else if stopping {
+                        break;
                     } else {
                         std::thread::sleep(Duration::from_millis(5));
                     }
@@ -878,8 +885,13 @@ mod tests {
                 "test-request",
                 Some("test-credit"),
                 &format!("http://{address}/consume"),
-                Duration::from_millis(100),
+                if case == "timeout" {
+                    Duration::from_millis(500)
+                } else {
+                    Duration::from_secs(2)
+                },
             );
+            done.store(true, Ordering::SeqCst);
             let error = result.expect_err(case);
             assert_eq!(error.unknown, case != "unauthorized", "{case}");
             server.join().unwrap();
