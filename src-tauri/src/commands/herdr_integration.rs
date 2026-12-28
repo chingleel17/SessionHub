@@ -14,7 +14,8 @@ use super::activity_snapshot::snapshot_file_path;
 
 const MOD_NAME: &str = "sessionhub-status";
 const OPENSPEC_MOD: &str = "sessionhub-openspec";
-const SPACES_MOD: &str = "sessionhub-spaces";
+/// 舊版附帶的 Spaces mod；更新與移除時清掉
+const RETIRED_SPACES_MOD: &str = "sessionhub-spaces";
 const LAYOUT_NAME: &str = "sessionhub";
 const PREVIEW_PATH: &str = "layouts/sessionhub.svg";
 const LEGACY_MARKER: &str = ".sessionhub-install.json";
@@ -25,8 +26,8 @@ const TABS_ROW: &str = "tabs-row";
 const OPENSPEC_TOGGLE: &str = "openspec-toggle";
 const OPENSPEC_PANEL: &str = "openspec-panel";
 const OPENSPEC_BLOCK: &str = "openspec";
-/// sessionhub-status 以此角色繪製側欄底部，不是狀態列，不讀快照
-const FOOTER_ROLE: &str = "footer";
+/// 側欄區塊不由 SessionHub 提供；更新時保留使用者選用的 mod
+const SIDEBAR_BLOCKS: [&str; 3] = ["spaces", "agents", "sidebar-footer"];
 const STATUS_FILES: &[(&str, &str)] = &[
     (
         "mod.json",
@@ -63,25 +64,8 @@ const OPENSPEC_FILES: &[(&str, &str)] = &[
         include_str!("../../../integrations/herdr/sessionhub-openspec/refresh.svg"),
     ),
 ];
-const SPACES_FILES: &[(&str, &str)] = &[
-    (
-        "mod.json",
-        include_str!("../../../integrations/herdr/sessionhub-spaces/mod.json"),
-    ),
-    (
-        "main.js",
-        include_str!("../../../integrations/herdr/sessionhub-spaces/main.js"),
-    ),
-    (
-        "LICENSE",
-        include_str!("../../../integrations/herdr/sessionhub-spaces/LICENSE"),
-    ),
-];
-const MANAGED_MODS: [(&str, &[(&str, &str)]); 3] = [
-    (MOD_NAME, STATUS_FILES),
-    (OPENSPEC_MOD, OPENSPEC_FILES),
-    (SPACES_MOD, SPACES_FILES),
-];
+const MANAGED_MODS: [(&str, &[(&str, &str)]); 2] =
+    [(MOD_NAME, STATUS_FILES), (OPENSPEC_MOD, OPENSPEC_FILES)];
 const PREVIEW: &str = include_str!("../../../integrations/herdr/layouts/sessionhub.svg");
 static INSTALL_LOCK: Mutex<()> = Mutex::new(());
 
@@ -146,6 +130,7 @@ struct IntegrationPaths {
     mods: PathBuf,
     mod_dir: PathBuf,
     mod_dirs: [PathBuf; MANAGED_MODS.len()],
+    retired_spaces: PathBuf,
     layouts: PathBuf,
     layout: PathBuf,
     preview: PathBuf,
@@ -162,6 +147,7 @@ impl IntegrationPaths {
             home: home.to_path_buf(),
             mod_dir: mods.join(MOD_NAME),
             mod_dirs: MANAGED_MODS.map(|(name, _)| mods.join(name)),
+            retired_spaces: mods.join(RETIRED_SPACES_MOD),
             layout: layouts.join("sessionhub.json"),
             preview: home.join(PREVIEW_PATH),
             theme: themes.join(THEME_FILE),
@@ -179,6 +165,7 @@ impl IntegrationPaths {
             &self.preview,
             &self.themes,
             &self.theme,
+            &self.retired_spaces,
         ]
         .into_iter()
         .chain(&self.mod_dirs)
@@ -228,14 +215,10 @@ fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, String> {
 fn replace_status_blocks(node: &mut Value, snapshot_path: &str) -> usize {
     let mut count = 0;
     if let Some(content) = node.get_mut("content").and_then(Value::as_object_mut) {
-        let footer =
-            content.get("props").and_then(|props| props.get("role")) == Some(&json!(FOOTER_ROLE));
-        if !footer
-            && matches!(
-                content.get("mod").and_then(Value::as_str),
-                Some(MOD_NAME | "workspace-status")
-            )
-        {
+        if matches!(
+            content.get("mod").and_then(Value::as_str),
+            Some(MOD_NAME | "workspace-status")
+        ) {
             content.insert("mod".into(), json!(MOD_NAME));
             let props = content.entry("props").or_insert_with(|| json!({}));
             if !props.is_object() {
@@ -378,8 +361,34 @@ fn merge_layout(mut layout: Value, installed: &Value) -> Result<Value, String> {
         .filter_map(node_id)
         .map(str::to_owned)
         .collect();
+    keep_sidebar_mods(&mut layout, &installed_nodes);
     merge_layout_children(&mut layout, &installed_nodes, &managed_ids)?;
     Ok(layout)
+}
+
+fn keep_sidebar_mods(node: &mut Value, installed_nodes: &HashMap<&str, &Value>) {
+    let installed = node_id(node)
+        .filter(|id| SIDEBAR_BLOCKS.contains(id))
+        .and_then(|id| installed_nodes.get(id));
+    if let Some(installed) = installed {
+        let content = &installed["content"];
+        // 舊版由 SessionHub 繪製的側欄區塊已移除，改用範本的 Herdr 內建 mod。
+        if content["mod"]
+            .as_str()
+            .is_some_and(|name| name != RETIRED_SPACES_MOD && name != MOD_NAME)
+        {
+            node["content"] = content.clone();
+            // 各 mod 需要的高度不同，尺寸跟著選用的 mod 保留。
+            if let Some(size) = installed.get("size") {
+                node["size"] = size.clone();
+            }
+        }
+    }
+    if let Some(children) = node.get_mut("children").and_then(Value::as_array_mut) {
+        for child in children {
+            keep_sidebar_mods(child, installed_nodes);
+        }
+    }
 }
 
 fn merge_layout_children(
@@ -540,6 +549,14 @@ fn remove_file(path: &Path) -> Result<(), String> {
     }
 }
 
+fn remove_dir(path: &Path) -> Result<(), String> {
+    match fs::remove_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(path_error(path, error)),
+    }
+}
+
 fn write_file(path: &Path, data: &[u8]) -> Result<(), String> {
     // 透過同一目錄的暫存檔替換，避免 Herdr 讀到寫入一半的檔案。
     let filename = path.file_name().unwrap_or_default().to_string_lossy();
@@ -628,6 +645,7 @@ fn write_integration_files(
         write_file(&paths.layout, &layout_bytes)?;
     }
     remove_file(&marker_path)?;
+    remove_dir(&paths.retired_spaces)?;
     Ok(())
 }
 
@@ -639,12 +657,8 @@ fn uninstall_herdr_integration_internal(home: &Path) -> Result<(), String> {
         read_optional(&paths.theme)?.is_some_and(|theme| matches_json(&theme, THEME.as_bytes()));
     remove_file(&paths.layout)?;
     remove_file(&paths.preview)?;
-    for dir in &paths.mod_dirs {
-        match fs::remove_dir_all(dir) {
-            Ok(()) => (),
-            Err(error) if error.kind() == ErrorKind::NotFound => (),
-            Err(error) => return Err(path_error(dir, error)),
-        }
+    for dir in paths.mod_dirs.iter().chain([&paths.retired_spaces]) {
+        remove_dir(dir)?;
     }
     if remove_theme {
         remove_file(&paths.theme)?;
@@ -864,15 +878,55 @@ mod tests {
     }
 
     #[test]
-    fn template_footer_keeps_its_role_without_snapshot() {
-        let layout = build_layout(LAYOUT_TEMPLATE.as_bytes(), Path::new("snapshot.json")).unwrap();
-        let footer = layout_nodes(&layout)
-            .find(|node| node["id"] == "sidebar-footer")
-            .unwrap();
-        assert_eq!(
-            footer["content"],
-            json!({"mod":MOD_NAME,"props":{"role":FOOTER_ROLE}})
-        );
+    fn sidebar_uses_builtin_mods_and_keeps_user_choices() {
+        let build =
+            || build_layout(LAYOUT_TEMPLATE.as_bytes(), Path::new("snapshot.json")).unwrap();
+        let with_sidebar = |contents: [Value; 3]| {
+            fn set(node: &mut Value, id: &str, content: &Value) {
+                if node["id"] == id {
+                    node["content"] = content.clone();
+                    if content["mod"] == "sidebar-footer" {
+                        node["size"] = json!({"px":41});
+                    }
+                }
+                for child in node
+                    .get_mut("children")
+                    .and_then(Value::as_array_mut)
+                    .into_iter()
+                    .flatten()
+                {
+                    set(child, id, content);
+                }
+            }
+            let mut layout = build();
+            for (id, content) in SIDEBAR_BLOCKS.iter().zip(&contents) {
+                set(&mut layout, id, content);
+            }
+            layout
+        };
+        let builtin = [
+            json!({"mod":"spaces"}),
+            json!({"mod":"agents"}),
+            json!({"mod":"workspace-chrome","props":{"footer":true}}),
+        ];
+        assert_eq!(build(), with_sidebar(builtin.clone()));
+
+        let custom = with_sidebar([
+            json!({"mod":"spaces-compact"}),
+            json!({"mod":"agents-claude-mode"}),
+            json!({"mod":"sidebar-footer"}),
+        ]);
+        assert_eq!(merge_layout(build(), &custom).unwrap(), custom);
+
+        let [_, agents, footer] = builtin;
+        let legacy = with_sidebar([
+            json!({"mod":RETIRED_SPACES_MOD}),
+            agents,
+            json!({"mod":MOD_NAME,"props":{"role":"footer"}}),
+        ]);
+        let migrated = merge_layout(build(), &legacy).unwrap();
+        assert_eq!(migrated, build());
+        assert!(layout_nodes(&migrated).any(|node| node["content"] == footer));
     }
 
     #[test]
@@ -949,7 +1003,7 @@ mod tests {
         assert_eq!(fs::read(&paths.theme).unwrap(), THEME.as_bytes());
         let layout: Value = serde_json::from_slice(&fs::read(&paths.layout).unwrap()).unwrap();
         assert_eq!(layout["theme"], "sessionhub-dracula");
-        for name in ["agents-claude-mode", MOD_NAME, OPENSPEC_MOD, SPACES_MOD] {
+        for name in ["spaces", "agents", MOD_NAME, OPENSPEC_MOD] {
             assert!(layout_nodes(&layout).any(|node| node["content"]["mod"] == name));
         }
         let status = layout_nodes(&layout)
@@ -968,22 +1022,23 @@ mod tests {
             assert!(layout_nodes(&layout).any(|node| node["id"] == id));
         }
         let openspec_mod = paths.mods.join(OPENSPEC_MOD);
-        let spaces_mod = paths.mods.join(SPACES_MOD);
         for (dir, (_, files)) in paths.mod_dirs.iter().zip(MANAGED_MODS) {
             for (file, expected) in files {
                 assert_eq!(fs::read(dir.join(file)).unwrap(), expected.as_bytes());
             }
         }
-        fs::remove_dir_all(&spaces_mod).unwrap();
+        fs::remove_dir_all(&openspec_mod).unwrap();
         assert_eq!(state(), IntegrationState::NeedsUpdate);
+        fs::create_dir(&paths.retired_spaces).unwrap();
+        fs::write(paths.retired_spaces.join("main.js"), "retired").unwrap();
         install();
+        assert!(!paths.retired_spaces.exists());
         assert_eq!(state(), IntegrationState::Installed);
 
         for path in [
             paths.mod_dir.join("quota.js"),
             paths.preview.clone(),
             openspec_mod.join("main.js"),
-            spaces_mod.join("main.js"),
             paths.layout.clone(),
         ] {
             fs::write(path, "modified").unwrap();
@@ -1006,9 +1061,10 @@ mod tests {
         fs::write(&marker, "obsolete marker ignored by SessionHub").unwrap();
         assert_eq!(state(), IntegrationState::Installed);
 
+        fs::create_dir(&paths.retired_spaces).unwrap();
         uninstall_herdr_integration_internal(&home.0).unwrap();
         assert!(!paths.mod_dir.exists() && !paths.layout.exists() && !paths.preview.exists());
-        assert!(!openspec_mod.exists() && !spaces_mod.exists() && !paths.theme.exists());
+        assert!(!openspec_mod.exists() && !paths.retired_spaces.exists() && !paths.theme.exists());
         assert_eq!(state(), IntegrationState::NotInstalled);
         assert_eq!(
             fs::read_to_string(main).unwrap(),
@@ -1229,7 +1285,7 @@ mod tests {
         assert_eq!(result.verified, Verification::Failed);
         assert!(result.message.contains(MOD_NAME));
         assert!(result.message.contains(OPENSPEC_MOD));
-        assert!(result.message.contains(SPACES_MOD));
+        assert!(result.message.contains(OPENSPEC_MOD));
     }
 
     #[test]

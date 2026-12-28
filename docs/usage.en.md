@@ -54,13 +54,14 @@ Available in Traditional Chinese and English.
 
 ## Herdr App integration
 
-When Herdr App is detected, you can install the `sessionhub` layout under "Herdr integration" in Settings. It includes three mods and leaves your Herdr main layout unchanged:
+When Herdr App is detected, you can install the `sessionhub` layout under "Herdr integration" in Settings. It includes two mods and leaves your Herdr main layout unchanged:
 
 | Mod | Purpose |
 | --- | --- |
 | `sessionhub-openspec` | Shows the current project's OpenSpec changes and task progress in a side panel; requires the `openspec` CLI |
 | `sessionhub-status` | Shows quotas, agent counts, and sessions needing attention in the status bar; SessionHub supplies the quota data |
-| `sessionhub-spaces` | Shows Git branches in the Spaces sidebar |
+
+The Spaces, Agents, and footer blocks in the sidebar use Herdr's built-in mods by default. If you switch them to other mods in the `sessionhub` layout, updates keep your choice and block sizes.
 
 ## Data locations and privacy
 
