@@ -28,6 +28,20 @@ sticky 篩選工具列 SHALL 具備不透明背景，確保 session 卡片捲動
 - **WHEN** session 卡片向上捲動至篩選工具列下方
 - **THEN** 卡片文字 SHALL 被工具列背景完全遮蓋，不透出顯示
 
+### Requirement: 固定標頭貼齊捲動容器頂部
+
+專案頁的固定標頭（子分頁列與篩選工具列）背景 SHALL 貼齊捲動容器的可視頂端，上方不得留有未被背景遮蓋的間距；子分頁列上方的留白 SHALL 位於標頭背景範圍內。
+
+#### Scenario: 捲動時標頭上方不露出卡片
+
+- **WHEN** 使用者在專案頁向下捲動 session 列表
+- **THEN** 專案頁首與固定標頭之間 SHALL 不出現 session 卡片
+
+#### Scenario: 不影響其他頁面
+
+- **WHEN** 使用者切換至 Dashboard、設定等非專案頁面
+- **THEN** 該頁面內容 SHALL 維持原有的上方內距
+
 ### Requirement: 篩選工具列 z-index 層級正確
 
 sticky 篩選工具列的 z-index SHALL 低於 launcher menu overlay，確保 overlay 正常顯示於工具列上方。

@@ -2480,12 +2480,17 @@ textarea {
   gap: 12px;
 }
 
+/* 捲動容器的上內距會讓 sticky 標頭無法貼頂，卡片會從縫隙露出。 */
+.workspace-content:has(> .project-page) {
+  padding-top: 0;
+}
+
 .sticky-project-header {
   position: sticky;
   top: 0;
   z-index: 11;
   background: transparent;
-  padding: 6px 0 10px;
+  padding: 0 0 10px;
 }
 
 .sticky-project-shell {
@@ -4848,26 +4853,6 @@ html.embedded-quota-view .quota-overlay-no-drag {
 
 .sidebar-collapsed .sidebar-pinned-item {
   padding-right: 0;
-}
-
-.sidebar-collapsed .sidebar-worktree-tree > :first-child {
-  position: relative;
-}
-
-.sidebar-collapsed .sidebar-worktree-toggle.ui-icon-button {
-  position: absolute;
-  z-index: 1;
-  inset-inline-end: 0;
-  top: 0;
-  width: 18px;
-  height: 18px;
-  min-width: 0;
-  min-height: 0;
-}
-
-.sidebar-collapsed .sidebar-worktree-toggle.ui-icon-button svg {
-  width: 11px;
-  height: 11px;
 }
 
 .sidebar-collapsed .sidebar-pinned-item > .sidebar-link,

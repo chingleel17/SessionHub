@@ -342,7 +342,10 @@ export function Sidebar({
       : -1;
 
     const renderRow = (project: ProjectGroup, child = false) => {
-      const active = activeView === project.key;
+      const current = activeView === project.key;
+      // 側欄收折時子列不顯示，改由父列標示目前所在的群組。
+      const active = current
+        || (isSidebarCollapsed && !child && children.some(({ key }) => key === activeView));
       const branch = project.branchLabel?.trim() || t("sidebar.worktree.noBranch");
       const label = child ? `${parent.title} · ${branch}` : getGroupTooltip(project);
       const hint = `${label}\n${project.pathLabel}`;
@@ -355,7 +358,7 @@ export function Sidebar({
             className={`sidebar-link ${isPinned ? "" : "sidebar-open-item-label"}${active ? " active" : ""}`}
             title={hint}
             aria-label={label}
-            aria-current={active ? "page" : undefined}
+            aria-current={current ? "page" : active ? "true" : undefined}
             aria-describedby={focusHint?.key === project.key ? "sidebar-project-hint" : undefined}
             onClick={(event) => handleOpenProject(project.key, event)}
             onContextMenu={(event) => handleProjectContextMenu(event, project, parent.key)}
@@ -369,17 +372,17 @@ export function Sidebar({
             onDragStart={child ? undefined : (event) => handleDragStart(parent.key, source, event)}
             onDragEnd={child ? undefined : handleDragEnd}
           >
-            {!child || isSidebarCollapsed ? (
+            {!child ? (
               <span className="sidebar-link-icon sidebar-pinned-initial" data-tone={initialTone} aria-hidden="true">
-                {(child ? branch : project.title).charAt(0).toUpperCase()}
-                {isPinned && !child ? (
+                {project.title.charAt(0).toUpperCase()}
+                {isPinned ? (
                   <span className="sidebar-pin-badge"><PinIcon size={9} /></span>
                 ) : null}
               </span>
             ) : null}
             {child ? <span className="sidebar-pinned-item-label">{branch}</span> : renderGroupLabel(project)}
           </button>
-          {!child && children.length > 0 ? (
+          {!isSidebarCollapsed && !child && children.length > 0 ? (
             <IconButton
               className="sidebar-worktree-toggle"
               label={t(expanded ? "sidebar.worktree.collapse" : "sidebar.worktree.expand", { name: parent.title })}
@@ -413,7 +416,7 @@ export function Sidebar({
         onDrop={(event) => handleDropOnItem(event, parent.key, source)}
       >
         {renderRow(parent)}
-        {children.length > 0 ? (
+        {!isSidebarCollapsed && children.length > 0 ? (
           <div id={childrenId} className="sidebar-worktree-children" hidden={!expanded}>
             {expanded && children.map((child) => renderRow(child, true))}
           </div>

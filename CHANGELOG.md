@@ -22,6 +22,11 @@
 
 - Herdr 整合的側欄（Spaces、Agents 與底部）改用 Herdr 內建 mod，更新時保留使用者選用的 mod 與區塊尺寸
 
+### 修正
+
+- 專案頁捲動時，session 卡片不再從固定標頭上方的縫隙露出
+- 側欄收折時不再顯示 worktree 箭頭與子列；目前位於 worktree 時改為標示其父專案，展開後還原原本的群組狀態
+
 ### 移除
 
 - Herdr 整合不再附帶 `sessionhub-spaces`，更新時會移除舊版安裝的檔案
