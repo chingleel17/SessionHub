@@ -59,6 +59,8 @@ export type AppSettings = {
     showArchived: boolean;
     pinnedProjects?: string[];
     expandedWorktreeGroups?: string[];
+    manualProjects?: string[];
+    hiddenProjects?: string[];
     enabledProviders: string[];
     providerIntegrations?: ProviderIntegrationStatus[];
     defaultLauncher?: string | null;
@@ -627,6 +629,20 @@ export type ProjectGroup = {
     sessions: SessionInfo[];
     updatedAtLabel: string;
 };
+
+export type ProjectWorktrees = {
+    rootPath: string;
+    repoName: string;
+    mainWorktree: string | null;
+    worktrees: { path: string; branch: string | null }[];
+};
+
+export type ProjectPathStates = {
+    missing: string[];
+    temporary: string[];
+};
+
+export type ProjectHiddenReason = "hidden" | "temporary" | "worktree" | "missing";
 
 export type SortKey = "updatedAt" | "createdAt" | "summary";
 

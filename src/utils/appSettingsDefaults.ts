@@ -9,6 +9,8 @@ export const DEFAULT_APP_SETTINGS: Required<Omit<AppSettings, RequiredKeys>> = {
   externalEditorPath: "",
   pinnedProjects: [],
   expandedWorktreeGroups: [],
+  manualProjects: [],
+  hiddenProjects: [],
   providerIntegrations: [],
   defaultLauncher: "terminal",
   enableInterventionNotification: true,

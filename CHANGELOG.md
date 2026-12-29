@@ -17,10 +17,14 @@
 
 - MCP server 編輯表單新增「驗證方式」（Bearer Token、API Key），環境變數改為逐列編輯並可貼上 `.env` 內容
 - 可為 token、header 與環境變數選擇存放位置，避免寫入設定檔：OpenCode 以及 Claude、Codex 的 HTTP server 存到 `~/.secrets`，其餘改為引用環境變數
+- 專案選取器新增「新增專案」，可選擇資料夾並直接開啟，尚無 session 的專案也能查看 Plans & Specs
+- 專案選取器可搜尋與手動隱藏專案，並預設隱藏暫存目錄、worktree 存放目錄與已刪除目錄
+- 側欄收折時，滑鼠停留於專案圖示（或按 `→`）會顯示 worktree 選單
 
 ### 調整
 
 - Herdr 整合的側欄（Spaces、Agents 與底部）改用 Herdr 內建 mod，更新時保留使用者選用的 mod 與區塊尺寸
+- Worktree 清單改由 Git 取得，新建立但尚無 session 的 worktree 也會顯示
 
 ### 修正
 

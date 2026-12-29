@@ -128,6 +128,12 @@ pub(crate) struct AppSettings {
     pub(crate) pinned_projects: Vec<String>,
     #[serde(default)]
     pub(crate) expanded_worktree_groups: Vec<String>,
+    /// 使用者手動加入的專案目錄，保留原始大小寫與分隔符。
+    #[serde(default)]
+    pub(crate) manual_projects: Vec<String>,
+    /// 使用者在專案選取器隱藏的專案鍵。
+    #[serde(default)]
+    pub(crate) hidden_projects: Vec<String>,
     #[serde(default = "default_enabled_providers")]
     pub(crate) enabled_providers: Vec<String>,
     #[serde(default)]

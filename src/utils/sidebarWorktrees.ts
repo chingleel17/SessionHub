@@ -1,4 +1,4 @@
-import type { ProjectGroup } from "../types";
+import type { ProjectGroup, ProjectWorktrees } from "../types";
 
 export type SidebarProjectTree = {
   parent: ProjectGroup;
@@ -7,6 +7,11 @@ export type SidebarProjectTree = {
 
 export function normalizePath(path: string): string {
   return path.replace(/\//g, "\\").toLowerCase();
+}
+
+/** 是否位於慣用的 worktree 存放目錄：.worktree、.worktrees 或 .claude/worktrees。 */
+export function isInWorktreeFolder(path: string): boolean {
+  return /\\(\.worktrees?|\.claude\\worktrees)\\/.test(normalizePath(path));
 }
 
 export function normalizePinnedProjectKey(key: string): string {
@@ -19,6 +24,27 @@ function latestSessionTime(project: ProjectGroup): number {
     const timestamp = Date.parse(session.updatedAt ?? session.createdAt ?? "");
     return Number.isNaN(timestamp) ? latest : Math.max(timestamp, latest);
   }, -Infinity);
+}
+
+/** 補上 Git 查到但沒有 Session 的工作目錄；已有 Session 的專案維持原資料。 */
+export function withDiscoveredProjects(projects: ProjectGroup[], discovered: ProjectWorktrees[]): ProjectGroup[] {
+  const byKey = new Map(projects.map((project) => [project.key, project]));
+  for (const { repoName, mainWorktree, worktrees } of discovered) {
+    for (const { path, branch } of worktrees) {
+      const key = normalizePath(path);
+      if (byKey.has(key)) continue;
+      byKey.set(key, {
+        key,
+        title: repoName,
+        pathLabel: path,
+        branchLabel: branch,
+        gitMainWorktree: mainWorktree,
+        sessions: [],
+        updatedAtLabel: "",
+      });
+    }
+  }
+  return [...byKey.values()];
 }
 
 export function buildSidebarProjects(projects: ProjectGroup[]) {

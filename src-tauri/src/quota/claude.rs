@@ -701,6 +701,8 @@ mod tests {
             show_archived: false,
             pinned_projects: Vec::new(),
             expanded_worktree_groups: Vec::new(),
+            manual_projects: Vec::new(),
+            hidden_projects: Vec::new(),
             enabled_providers: vec!["claude".to_string()],
             provider_integrations: Vec::new(),
             default_launcher: None,

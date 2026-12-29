@@ -2148,6 +2148,46 @@ textarea {
   transform: rotate(90deg);
 }
 
+.sidebar-worktree-menu {
+  position: fixed;
+  z-index: 300;
+}
+
+.sidebar-worktree-menu-title {
+  padding: 6px 12px;
+  overflow: hidden;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-worktree-menu .dropdown-menu-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.sidebar-worktree-menu .dropdown-menu-item[aria-current] {
+  background: var(--color-action-primary-subtle-bg);
+  font-weight: 600;
+}
+
+.sidebar-worktree-menu-branch {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-worktree-menu small {
+  flex-shrink: 0;
+  color: var(--color-text-secondary);
+  font-weight: 400;
+}
+
 .sidebar-worktree-pin-target {
   display: grid;
   min-height: 32px;
@@ -4416,6 +4456,23 @@ html.embedded-quota-view .quota-overlay-no-drag {
   margin-top: 18px;
   padding-right: 4px;
   overflow-y: auto;
+}
+
+.project-picker-toolbar {
+  display: flex;
+  flex-shrink: 0;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.project-picker-toolbar > input {
+  flex: 1;
+  min-width: 0;
+}
+
+.project-picker-hidden-toggle {
+  flex-shrink: 0;
+  margin-top: 12px;
 }
 
 .project-picker-empty {

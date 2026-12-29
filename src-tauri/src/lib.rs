@@ -609,6 +609,8 @@ pub fn run() {
             open_terminal,
             check_directory_exists,
             check_path_remap_directory_exists,
+            list_project_worktrees,
+            get_project_path_states,
             list_project_path_remaps,
             upsert_project_path_remap,
             delete_project_path_remap,

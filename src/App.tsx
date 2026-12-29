@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { hashKey, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { hashKey, keepPreviousData, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -30,6 +30,9 @@ import type {
   OpenSpecData,
   ProjectAgentsPrefs,
   ProjectGroup,
+  ProjectHiddenReason,
+  ProjectPathStates,
+  ProjectWorktrees,
   ProjectSubTabState,
   HerdrInstallResult,
   HerdrIntegrationStatus,
@@ -60,11 +63,14 @@ import { parseTaskProgress } from "./utils/parseTaskProgress";
 import { rebuildPinnedProjectOrder } from "./utils/reorderPinnedProjects";
 import {
   buildSidebarProjects,
+  isInWorktreeFolder,
   migratePinnedProjectKeys,
   normalizePath,
   reorderOpenProjectGroups,
   sidebarProjectSections,
+  withDiscoveredProjects,
 } from "./utils/sidebarWorktrees";
+import { useProjectWorktrees } from "./hooks/useProjectWorktrees";
 import { useSidebarPreference } from "./hooks/useSidebarPreference";
 import { resolveErrorMessage } from "./utils/resolveErrorMessage";
 import { withTimeout } from "./utils/withTimeout";
@@ -156,6 +162,10 @@ function getDirectoryPath(filePath: string): string {
   }
   const separator = filePath.includes("\\") ? "\\" : "/";
   return normalized.slice(0, index).replace(/\//g, separator);
+}
+
+function listProjectWorktrees(paths: string[]): Promise<ProjectWorktrees[]> {
+  return invoke<ProjectWorktrees[]>("list_project_worktrees", { paths });
 }
 
 function readSessionTodos(sessionDir: string): Promise<SessionTodo[]> {
@@ -693,6 +703,18 @@ function App() {
     (error) => showToast(resolveErrorMessage(error, t("toast.pinnedProjectsSaveFailed"))),
   );
 
+  const { value: manualProjects, update: updateManualProjects } = useSidebarPreference(
+    settingsQuery.data ? settingsQuery.data.manualProjects ?? [] : undefined,
+    (manualProjects) => invoke("save_sidebar_preferences", { manualProjects }),
+    (error) => showToast(resolveErrorMessage(error, t("toast.projectAddFailed"))),
+  );
+
+  const { value: hiddenProjects, update: updateHiddenProjects } = useSidebarPreference(
+    settingsQuery.data ? settingsQuery.data.hiddenProjects ?? [] : undefined,
+    (hiddenProjects) => invoke("save_sidebar_preferences", { hiddenProjects }),
+    (error) => showToast(resolveErrorMessage(error, t("toast.projectHideFailed"))),
+  );
+
   const showSessionSourceError = (error: unknown) => {
     const sourceErrorKey = sessionSourceErrorKey(error);
     if (sourceErrorKey) showToast(t(sourceErrorKey));
@@ -808,14 +830,25 @@ function App() {
     [analyticsSourceProject, groupedProjects, showArchivedSessions],
   );
 
+  const knownProjectPaths = useMemo(() => {
+    const paths = new Map<string, string>();
+    const known = groupedProjects.flatMap(({ gitMainWorktree }) => gitMainWorktree ? [gitMainWorktree] : []);
+    for (const path of [...known, ...manualProjects]) {
+      if (!paths.has(normalizePath(path))) paths.set(normalizePath(path), path);
+    }
+    return [...paths.values()].sort();
+  }, [groupedProjects, manualProjects]);
+  const { discovered: discoveredProjects, refresh: refreshWorktrees, add: addDiscoveredProject } =
+    useProjectWorktrees(knownProjectPaths, listProjectWorktrees);
+
   const sidebarProjects = useMemo(() => {
-    const projects = new Map(navigationProjects.map((project) => [project.key, project]));
+    const projects = new Map(withDiscoveredProjects(navigationProjects, discoveredProjects).map((project) => [project.key, project]));
     for (const key of openProjectKeys) {
       const previous = openedProjectDetails.current.get(key);
       if (!projects.has(key) && previous) projects.set(key, { ...previous, sessions: [], updatedAtLabel: "" });
     }
     return buildSidebarProjects([...projects.values()]);
-  }, [navigationProjects, openProjectKeys]);
+  }, [navigationProjects, discoveredProjects, openProjectKeys]);
   const { byKey, groupKeys, trees } = sidebarProjects;
   useEffect(() => {
     const next = new Map<string, ProjectGroup>();
@@ -874,11 +907,28 @@ function App() {
     else setActiveView(view);
   }, [byKey, openProjectTab]);
 
-  const projectPickerCandidates = pickerExpandedGroups ? groupedProjects.filter((project) => {
+  const projectPickerCandidates = pickerExpandedGroups ? [...byKey.values()].filter((project) => {
     const isHiddenChild = groupKeyFor(project.key) !== project.key
       && !pickerExpandedGroups.has(groupKeyFor(project.key));
     return isHiddenChild || !isProjectPinned(project.key) && !openProjectKeys.includes(project.key);
   }) : [];
+  const candidatePaths = projectPickerCandidates
+    .filter(({ key }) => key !== uncategorizedLabel)
+    .map(({ pathLabel }) => pathLabel);
+  const pathStatesQuery = useQuery({
+    queryKey: ["project_path_states", candidatePaths],
+    enabled: pickerExpandedGroups !== null,
+    queryFn: () => invoke<ProjectPathStates>("get_project_path_states", { paths: candidatePaths }),
+    placeholderData: keepPreviousData,
+    retry: false,
+  });
+  // 手動隱藏優先，才能在清單中取消。
+  const projectHiddenReasons = new Map<string, ProjectHiddenReason>([
+    ...(pathStatesQuery.data?.temporary ?? []).map((path) => [normalizePath(path), "temporary"] as const),
+    ...candidatePaths.filter(isInWorktreeFolder).map((path) => [normalizePath(path), "worktree"] as const),
+    ...(pathStatesQuery.data?.missing ?? []).map((path) => [normalizePath(path), "missing"] as const),
+    ...hiddenProjects.map((key) => [key, "hidden"] as const),
+  ]);
 
   useEffect(() => {
     setOpenProjectKeys((current) => {
@@ -2041,6 +2091,29 @@ function App() {
     closeProjectPicker();
   };
 
+  // 選到的資料夾會記住並直接開啟；已在側欄的則切換過去。
+  const handleBrowseProject = async () => {
+    try {
+      const selected = await open({ directory: true, multiple: false });
+      if (typeof selected !== "string") return;
+      const [project] = await listProjectWorktrees([selected]);
+      if (!project) {
+        showToast(t("toast.projectAddFailed"));
+        return;
+      }
+      const key = normalizePath(project.rootPath);
+      const saved = await updateManualProjects((previous) =>
+        previous.some((path) => normalizePath(path) === key) ? previous : [...previous, project.rootPath]);
+      if (!saved) return;
+      addDiscoveredProject(project);
+      openProjectTab(key, project.mainWorktree);
+      closeProjectPicker();
+      void updateHiddenProjects((previous) => previous.filter((hidden) => hidden !== key));
+    } catch (error) {
+      showToast(resolveErrorMessage(error, t("toast.projectAddFailed")));
+    }
+  };
+
   const handlePinProjectFromPicker = (projectKey: string) => {
     if (projectPickerBusyKey) return;
     setProjectPickerBusyKey(projectKey);
@@ -2484,10 +2557,17 @@ function App() {
          onOpenProjectFolder={handleOpenPathExternal}
          onCopyProjectPath={handleCopyProjectPath}
          onCollapseToggle={() => setIsSidebarCollapsed((v) => !v)}
-          onRefresh={refreshSessions}
+          onRefresh={() => {
+            refreshSessions();
+            void refreshWorktrees(true);
+          }}
           sessionRefreshNotice={sessionRefreshNotice}
          onConfigurePath={() => setActiveView("settings")}
-          onRequestProjectPicker={setPickerExpandedGroups}
+          onRequestProjectPicker={(expanded) => {
+            setPickerExpandedGroups(expanded);
+            void refreshWorktrees(true);
+          }}
+          onWorktreeMenuOpen={refreshWorktrees}
        />
 
       <section className="workspace">
@@ -2924,6 +3004,11 @@ function App() {
           projects={projectPickerCandidates}
           busyProjectKey={projectPickerBusyKey}
           onClose={closeProjectPicker}
+          hiddenReasons={projectHiddenReasons}
+          isLoading={pathStatesQuery.isLoading}
+          onBrowse={() => void handleBrowseProject()}
+          onToggleHidden={(key) => void updateHiddenProjects((previous) =>
+            previous.includes(key) ? previous.filter((hidden) => hidden !== key) : [...previous, key])}
           onOpenProject={handleOpenProjectFromPicker}
           onPinProject={handlePinProjectFromPicker}
           isProjectPinned={isProjectPinned}
