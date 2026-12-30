@@ -1,6 +1,6 @@
 ## Purpose
 
-讓使用者不必先從 Dashboard 尋找專案，即可由 Sidebar 的低干擾入口查看目前尚未出現在導覽中的已偵測專案，並選擇開啟或釘選。
+讓使用者不必先從 Dashboard 尋找專案，即可由 Sidebar 的低干擾入口查看目前尚未出現在導覽中的已偵測專案，或手動選擇資料夾，並選擇開啟或釘選。
 
 ## Requirements
 
@@ -33,8 +33,9 @@ Sidebar SHALL 在 Dashboard 下方的主要專案分隔線提供單一 `+ New` �
 #### Scenario: 顯示候選專案
 
 - **WHEN** 已偵測專案中存在尚未釘選且尚未開啟的項目
-- **THEN** modal SHALL 列出所有符合條件的候選專案
+- **THEN** modal SHALL 列出所有符合條件且未隱藏的候選專案
 - **AND** 不得列出任何已釘選或已開啟的專案
+- **AND** 沒有 Session 的工作樹與手動加入的專案 SHALL 標示尚無 Session
 
 #### Scenario: 沒有候選專案
 
@@ -47,6 +48,56 @@ Sidebar SHALL 在 Dashboard 下方的主要專案分隔線提供單一 `+ New` �
 - **WHEN** 候選專案數量超出 modal 可視高度
 - **THEN** 清單區 SHALL 可在 modal 內捲動
 - **AND** dialog 不得超出應用程式可視邊界
+
+### Requirement: 搜尋候選專案
+
+modal SHALL 提供搜尋欄，依專案名稱、分支與路徑即時篩選，不分大小寫與路徑分隔符；以空白分隔的多個關鍵字須全部符合。
+
+#### Scenario: 輸入關鍵字
+
+- **WHEN** 使用者輸入關鍵字
+- **THEN** 清單 SHALL 只顯示符合的專案；沒有結果時顯示對應的空狀態
+
+### Requirement: 隱藏不需要的候選專案
+
+modal SHALL 預設隱藏位於系統暫存目錄或 worktree 存放目錄（`.worktree`、`.worktrees`、`.claude/worktrees`）、目錄已不存在，或使用者手動隱藏的專案，並提供切換以顯示這些專案及其原因。隱藏 SHALL 只影響候選清單，不刪除 Session，也不影響已釘選或已開啟的專案。
+
+#### Scenario: 暫存或已刪除的目錄
+
+- **WHEN** 候選專案位於系統暫存目錄，或開啟 modal 時其目錄已不存在
+- **THEN** 該專案 SHALL 預設不顯示；目錄恢復後 SHALL 重新顯示
+
+#### Scenario: Worktree 存放目錄
+
+- **WHEN** 候選專案位於 worktree 存放目錄之下
+- **THEN** 該專案 SHALL 預設不顯示，顯示已隱藏的專案後仍可開啟
+- **AND** 側欄的工作樹群組與彈出選單 SHALL 不受影響
+
+#### Scenario: 手動隱藏與取消
+
+- **WHEN** 使用者對候選專案選擇隱藏
+- **THEN** 該專案 SHALL 從清單移除並保存設定，重啟後維持隱藏
+- **AND** 使用者顯示已隱藏的專案後 SHALL 可取消隱藏
+
+### Requirement: 手動選擇專案資料夾
+
+modal SHALL 提供「新增專案」操作以選擇資料夾，讓沒有 Session 的專案也能加入導覽。系統 SHALL 記住加入的資料夾，重啟後仍可釘選顯示或從候選清單選取。
+
+#### Scenario: 選擇尚未加入的資料夾
+
+- **WHEN** 使用者選擇 Git 儲存庫、其子目錄或一般資料夾
+- **THEN** 系統 SHALL 將該專案加入已開啟區段、切換至該專案並關閉 modal；該專案先前若被手動隱藏則取消隱藏
+- **AND** Git 儲存庫的子目錄 SHALL 對應到所屬的工作樹根目錄
+
+#### Scenario: 資料夾已在導覽中
+
+- **WHEN** 使用者選擇的專案已開啟，或其群組已釘選
+- **THEN** 系統 SHALL 切換至該專案並關閉 modal，不產生重複項目
+
+#### Scenario: 取消或無法讀取
+
+- **WHEN** 使用者取消選擇，或資料夾無法讀取
+- **THEN** 導覽狀態 SHALL 維持不變；無法讀取時 SHALL 顯示錯誤提示
 
 ### Requirement: 候選專案可選擇開啟或釘選
 

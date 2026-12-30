@@ -6,9 +6,9 @@ use std::process::Command;
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 
-use crate::types::SessionInfo;
 #[cfg(target_os = "windows")]
 use crate::types::CREATE_NO_WINDOW;
+use crate::types::{ProjectWorktree, ProjectWorktrees, SessionInfo};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GitMetadata {
@@ -107,6 +107,90 @@ fn resolve_main_worktree(repo_root: &str) -> Option<(String, bool)> {
         &["worktree", "list", "--porcelain", "-z"],
     )?;
     parse_main_worktree(&output, repo_root)
+}
+
+/// 列出目錄所屬儲存庫的所有現存工作樹；非 Git 目錄只回傳自身，目錄不存在則回傳 None。
+pub(crate) fn resolve_project_worktrees(path: &str) -> Option<ProjectWorktrees> {
+    let requested = Path::new(path);
+    if !requested.is_absolute() || !requested.is_dir() {
+        return None;
+    }
+    let requested_path = normalize_display_path(requested);
+    let folder_name = |path: &str| {
+        Path::new(path)
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| path.to_string())
+    };
+    let single = |root: String| ProjectWorktrees {
+        repo_name: folder_name(&root),
+        main_worktree: None,
+        worktrees: vec![ProjectWorktree {
+            path: root.clone(),
+            branch: None,
+        }],
+        root_path: root,
+    };
+    let Some(output) = run_git_command(requested, &["worktree", "list", "--porcelain", "-z"])
+    else {
+        return Some(single(requested_path));
+    };
+
+    let worktrees = parse_worktrees(&output);
+    let root_path = worktrees
+        .iter()
+        .filter(|worktree| Path::new(&requested_path).starts_with(&worktree.path))
+        .max_by_key(|worktree| worktree.path.len())
+        .map(|worktree| worktree.path.clone());
+    // bare 儲存庫與 submodule 的第一筆不是可用的主目錄，比照 Session 分組視為單一專案。
+    let main_worktree =
+        parse_main_worktree(&output, root_path.as_deref().unwrap_or_default()).map(|main| main.0);
+    let (Some(root_path), Some(main_worktree)) = (root_path, main_worktree) else {
+        let metadata = resolve_git_metadata(path);
+        let mut project = single(
+            metadata
+                .as_ref()
+                .map_or(requested_path, |metadata| metadata.repo_root.clone()),
+        );
+        if let Some(metadata) = metadata {
+            project.repo_name = metadata.repo_name;
+            project.worktrees[0].branch = metadata.git_branch;
+        }
+        return Some(project);
+    };
+
+    Some(ProjectWorktrees {
+        repo_name: run_git_command(requested, &["config", "--get", "remote.origin.url"])
+            .and_then(|remote| parse_repo_name_from_remote(&remote))
+            .unwrap_or_else(|| folder_name(&main_worktree)),
+        root_path,
+        main_worktree: Some(main_worktree),
+        worktrees,
+    })
+}
+
+fn parse_worktrees(output: &str) -> Vec<ProjectWorktree> {
+    output
+        .split("\0\0")
+        .filter_map(|record| {
+            let mut fields = record.split('\0');
+            let path = Path::new(fields.next()?.strip_prefix("worktree ")?);
+            let mut branch = None;
+            for field in fields {
+                if field == "bare" {
+                    return None;
+                }
+                if let Some(name) = field.strip_prefix("branch ") {
+                    branch = Some(name.strip_prefix("refs/heads/").unwrap_or(name).to_string());
+                }
+            }
+            // 目錄已刪除但尚未 prune 的紀錄不列出。
+            path.is_dir().then(|| ProjectWorktree {
+                path: normalize_display_path(path),
+                branch,
+            })
+        })
+        .collect()
 }
 
 pub(crate) fn resolve_git_metadata(cwd: &str) -> Option<GitMetadata> {

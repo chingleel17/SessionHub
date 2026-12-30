@@ -9,6 +9,7 @@ import { normalizePath, type SidebarProjectTree } from "../utils/sidebarWorktree
 import { ContextMenu } from "./ContextMenu";
 import { IconButton } from "./ui/IconButton";
 import { SidebarResizeHandle } from "./SidebarResizeHandle";
+import { SidebarWorktreeMenu } from "./SidebarWorktreeMenu";
 import {
   AgentsIcon,
   ChevronRightIcon,
@@ -50,7 +51,11 @@ type SidebarProps = {
   sessionRefreshNotice?: string;
   onConfigurePath: () => void;
   onRequestProjectPicker: (expanded: ReadonlySet<string>) => void;
+  onWorktreeMenuOpen: () => void;
 };
+
+const WORKTREE_MENU_OPEN_DELAY_MS = 200;
+const WORKTREE_MENU_CLOSE_DELAY_MS = 200;
 
 type DragSource = "pinned" | "open";
 type DragState = { key: string; source: DragSource };
@@ -114,6 +119,7 @@ export function Sidebar({
   sessionRefreshNotice,
   onConfigurePath,
   onRequestProjectPicker,
+  onWorktreeMenuOpen,
 }: SidebarProps) {
   const { t } = useI18n();
   const { value: expandedGroups, update: updateExpandedGroups } = useSidebarPreference(
@@ -145,6 +151,26 @@ export function Sidebar({
   const dragStateRef = useRef<DragState | null>(null);
   const suppressClickRef = useRef(false);
 
+  const [worktreeMenu, setWorktreeMenu] = useState<{ key: string; anchor: HTMLElement; autoFocus: boolean } | null>(null);
+  const worktreeMenuTimer = useRef<number | undefined>(undefined);
+  const cancelWorktreeMenuTimer = useCallback(() => window.clearTimeout(worktreeMenuTimer.current), []);
+  const closeWorktreeMenu = useCallback(() => {
+    cancelWorktreeMenuTimer();
+    setWorktreeMenu(null);
+  }, [cancelWorktreeMenuTimer]);
+  const openWorktreeMenu = (key: string, anchor: HTMLElement, autoFocus: boolean) => {
+    cancelWorktreeMenuTimer();
+    setFocusHint(null);
+    setWorktreeMenu({ key, anchor, autoFocus });
+    onWorktreeMenuOpen();
+  };
+  const scheduleWorktreeMenu = (action: () => void, delay: number) => {
+    cancelWorktreeMenuTimer();
+    worktreeMenuTimer.current = window.setTimeout(action, delay);
+  };
+  const scheduleWorktreeMenuClose = () => scheduleWorktreeMenu(closeWorktreeMenu, WORKTREE_MENU_CLOSE_DELAY_MS);
+  useEffect(() => closeWorktreeMenu, [isSidebarCollapsed, closeWorktreeMenu]);
+
   const realtimeLabel =
     sessionsIsFetching
       ? t("dashboard.status.scanning")
@@ -163,6 +189,7 @@ export function Sidebar({
 
   const handleDragStart = (key: string, source: DragSource, e: DragEvent<HTMLButtonElement>) => {
     // setData 是必須的，否則瀏覽器會顯示禁止符號並取消 drag
+    closeWorktreeMenu();
     const nextDragState = { key, source };
     e.dataTransfer.setData("text/plain", serializeDragState(nextDragState));
     e.dataTransfer.effectAllowed = "move";
@@ -275,12 +302,14 @@ export function Sidebar({
       suppressClickRef.current = false;
       return;
     }
+    closeWorktreeMenu();
     onOpenProject(projectKey);
   };
 
   const handleProjectContextMenu = (event: MouseEvent<HTMLElement>, group: ProjectGroup, groupKey: string) => {
     event.preventDefault();
     setFocusHint(null);
+    closeWorktreeMenu();
     setProjectMenu({ x: event.clientX, y: event.clientY, group, groupKey });
   };
 
@@ -342,10 +371,15 @@ export function Sidebar({
       : -1;
 
     const renderRow = (project: ProjectGroup, child = false) => {
-      const active = activeView === project.key;
+      const current = activeView === project.key;
+      // 側欄收折時子列不顯示，改由父列標示目前所在的群組。
+      const active = current
+        || (isSidebarCollapsed && !child && children.some(({ key }) => key === activeView));
       const branch = project.branchLabel?.trim() || t("sidebar.worktree.noBranch");
       const label = child ? `${parent.title} · ${branch}` : getGroupTooltip(project);
-      const hint = `${label}\n${project.pathLabel}`;
+      const hint = [label, project.pathLabel, child && project.sessions.length === 0 ? t("sidebar.worktree.noSessions") : null]
+        .filter(Boolean).join("\n");
+      const hasWorktreeMenu = isSidebarCollapsed && !child && children.length > 0;
       const canClose = !isPinned && openProjectKeys.includes(project.key);
       return (
         <div key={project.key} className={`${itemClass}${child ? " sidebar-worktree-child" : " sidebar-worktree-parent"}`}>
@@ -353,9 +387,11 @@ export function Sidebar({
             type="button"
             draggable={!child}
             className={`sidebar-link ${isPinned ? "" : "sidebar-open-item-label"}${active ? " active" : ""}`}
-            title={hint}
+            title={hasWorktreeMenu ? undefined : hint}
+            aria-haspopup={hasWorktreeMenu ? "menu" : undefined}
+            aria-expanded={hasWorktreeMenu ? worktreeMenu?.key === project.key : undefined}
             aria-label={label}
-            aria-current={active ? "page" : undefined}
+            aria-current={current ? "page" : active ? "true" : undefined}
             aria-describedby={focusHint?.key === project.key ? "sidebar-project-hint" : undefined}
             onClick={(event) => handleOpenProject(project.key, event)}
             onContextMenu={(event) => handleProjectContextMenu(event, project, parent.key)}
@@ -365,21 +401,36 @@ export function Sidebar({
               setFocusHint({ key: project.key, text: hint, left: right, top });
             }}
             onBlur={() => setFocusHint(null)}
+            onKeyDown={hasWorktreeMenu ? (event) => {
+              if (event.key !== "ArrowRight") return;
+              event.preventDefault();
+              openWorktreeMenu(project.key, event.currentTarget, true);
+            } : undefined}
+            onPointerEnter={hasWorktreeMenu ? (event) => {
+              if (event.pointerType === "touch" || dragState || projectMenu) return;
+              if (worktreeMenu?.key === project.key) {
+                cancelWorktreeMenuTimer();
+                return;
+              }
+              const anchor = event.currentTarget;
+              scheduleWorktreeMenu(() => openWorktreeMenu(project.key, anchor, false), WORKTREE_MENU_OPEN_DELAY_MS);
+            } : undefined}
+            onPointerLeave={hasWorktreeMenu ? scheduleWorktreeMenuClose : undefined}
             onPointerDown={() => { suppressClickRef.current = false; }}
             onDragStart={child ? undefined : (event) => handleDragStart(parent.key, source, event)}
             onDragEnd={child ? undefined : handleDragEnd}
           >
-            {!child || isSidebarCollapsed ? (
+            {!child ? (
               <span className="sidebar-link-icon sidebar-pinned-initial" data-tone={initialTone} aria-hidden="true">
-                {(child ? branch : project.title).charAt(0).toUpperCase()}
-                {isPinned && !child ? (
+                {project.title.charAt(0).toUpperCase()}
+                {isPinned ? (
                   <span className="sidebar-pin-badge"><PinIcon size={9} /></span>
                 ) : null}
               </span>
             ) : null}
             {child ? <span className="sidebar-pinned-item-label">{branch}</span> : renderGroupLabel(project)}
           </button>
-          {!child && children.length > 0 ? (
+          {!isSidebarCollapsed && !child && children.length > 0 ? (
             <IconButton
               className="sidebar-worktree-toggle"
               label={t(expanded ? "sidebar.worktree.collapse" : "sidebar.worktree.expand", { name: parent.title })}
@@ -413,7 +464,7 @@ export function Sidebar({
         onDrop={(event) => handleDropOnItem(event, parent.key, source)}
       >
         {renderRow(parent)}
-        {children.length > 0 ? (
+        {!isSidebarCollapsed && children.length > 0 ? (
           <div id={childrenId} className="sidebar-worktree-children" hidden={!expanded}>
             {expanded && children.map((child) => renderRow(child, true))}
           </div>
@@ -421,6 +472,10 @@ export function Sidebar({
       </div>
     );
   };
+
+  const worktreeMenuTree = worktreeMenu && isSidebarCollapsed
+    ? [...pinnedTrees, ...openTrees].find(({ parent, children }) => parent.key === worktreeMenu.key && children.length > 0)
+    : undefined;
 
   return (
     <aside id="app-sidebar" className="sidebar">
@@ -561,6 +616,19 @@ export function Sidebar({
         </div>
       </footer>
       {renderProjectMenu()}
+      {worktreeMenu && worktreeMenuTree ? (
+        <SidebarWorktreeMenu
+          key={worktreeMenu.key}
+          tree={worktreeMenuTree}
+          anchor={worktreeMenu.anchor}
+          activeView={activeView}
+          autoFocus={worktreeMenu.autoFocus}
+          onOpenProject={onOpenProject}
+          onClose={closeWorktreeMenu}
+          onPointerEnter={cancelWorktreeMenuTimer}
+          onPointerLeave={scheduleWorktreeMenuClose}
+        />
+      ) : null}
       <SidebarResizeHandle collapsed={isSidebarCollapsed} onCollapseToggle={onCollapseToggle} />
       {focusHint && createPortal(
         <div

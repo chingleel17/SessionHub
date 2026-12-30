@@ -452,6 +452,8 @@ impl AppSettings {
             show_archived: false,
             pinned_projects: Vec::new(),
             expanded_worktree_groups: Vec::new(),
+            manual_projects: Vec::new(),
+            hidden_projects: Vec::new(),
             enabled_providers,
             provider_integrations: Vec::new(),
             default_launcher: None,
@@ -655,10 +657,18 @@ pub(crate) fn save_settings_with_reset_credit_mode(
         .map_err(|_| "無法鎖定設定".to_string())?;
     let mut settings = settings.clone();
     let previous = load_settings_file_internal()?;
-    settings.pinned_projects.clone_from(&previous.pinned_projects);
+    settings
+        .pinned_projects
+        .clone_from(&previous.pinned_projects);
     settings
         .expanded_worktree_groups
         .clone_from(&previous.expanded_worktree_groups);
+    settings
+        .manual_projects
+        .clone_from(&previous.manual_projects);
+    settings
+        .hidden_projects
+        .clone_from(&previous.hidden_projects);
     if !update_reset_credits {
         let saved = &previous;
         settings.codex_reset_credit_reminder_enabled = saved.codex_reset_credit_reminder_enabled;
@@ -679,6 +689,8 @@ pub(crate) fn save_settings_with_reset_credit_mode(
 pub(crate) fn save_sidebar_preferences_internal(
     pinned_projects: Option<Vec<String>>,
     expanded_worktree_groups: Option<Vec<String>>,
+    manual_projects: Option<Vec<String>>,
+    hidden_projects: Option<Vec<String>>,
 ) -> Result<(), String> {
     let _gate = SETTINGS_WRITE_GATE
         .lock()
@@ -689,6 +701,12 @@ pub(crate) fn save_sidebar_preferences_internal(
     }
     if let Some(expanded_worktree_groups) = expanded_worktree_groups {
         settings.expanded_worktree_groups = expanded_worktree_groups;
+    }
+    if let Some(manual_projects) = manual_projects {
+        settings.manual_projects = manual_projects;
+    }
+    if let Some(hidden_projects) = hidden_projects {
+        settings.hidden_projects = hidden_projects;
     }
     write_settings_file(&settings)
 }
@@ -783,8 +801,10 @@ mod sidebar_settings_tests {
     #[test]
     fn legacy_settings_and_sidebar_preferences_round_trip() {
         let _guard = crate::shared_env_test_lock().lock().expect("env lock");
-        let root =
-            std::env::temp_dir().join(format!("sessionhub-sidebar-settings-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "sessionhub-sidebar-settings-{}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&root).expect("mkdir");
         let previous = std::env::var_os("COPILOT_SESSION_MANAGER_APPDATA_OVERRIDE");
         std::env::set_var("COPILOT_SESSION_MANAGER_APPDATA_OVERRIDE", &root);
@@ -798,8 +818,14 @@ mod sidebar_settings_tests {
         let old = load_settings_file_internal().expect("read legacy file");
         assert!(old.expanded_worktree_groups.is_empty());
 
-        save_sidebar_preferences_internal(None, Some(vec![r"c:\repo".into()])).expect("expand");
-        save_sidebar_preferences_internal(Some(vec![r"d:\other".into()]), None).expect("pin");
+        save_sidebar_preferences_internal(None, Some(vec![r"c:\repo".into()]), None, None)
+            .expect("expand");
+        save_sidebar_preferences_internal(Some(vec![r"d:\other".into()]), None, None, None)
+            .expect("pin");
+        save_sidebar_preferences_internal(None, None, Some(vec![r"D:\Cloned".into()]), None)
+            .expect("add project");
+        save_sidebar_preferences_internal(None, None, None, Some(vec![r"d:\old".into()]))
+            .expect("hide project");
         save_settings_with_reset_credit_mode(&old, false).expect("regular save with stale form");
         let restarted = load_settings_file_internal().expect("read settings after restart");
         match previous {
@@ -810,6 +836,8 @@ mod sidebar_settings_tests {
 
         assert_eq!(restarted.pinned_projects, [r"d:\other"]);
         assert_eq!(restarted.expanded_worktree_groups, [r"c:\repo"]);
+        assert_eq!(restarted.manual_projects, [r"D:\Cloned"]);
+        assert_eq!(restarted.hidden_projects, [r"d:\old"]);
         assert!(restarted.show_archived);
     }
 }

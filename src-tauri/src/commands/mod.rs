@@ -7,6 +7,7 @@ pub mod notifications;
 pub(crate) mod openspec_snapshot;
 pub mod path_remaps;
 pub mod plan;
+pub mod project_worktrees;
 pub mod provider;
 pub mod session_todos;
 pub mod sessions;
@@ -21,6 +22,7 @@ pub(crate) use mcp_config::*;
 pub(crate) use notifications::*;
 pub(crate) use path_remaps::*;
 pub(crate) use plan::*;
+pub(crate) use project_worktrees::*;
 pub(crate) use provider::*;
 pub(crate) use session_todos::*;
 pub(crate) use sessions::*;
@@ -76,6 +78,8 @@ pub(super) fn restart_provider_watchers_after_integration_change(
         show_archived: false,
         pinned_projects: Vec::new(),
         expanded_worktree_groups: Vec::new(),
+        manual_projects: Vec::new(),
+        hidden_projects: Vec::new(),
         enabled_providers: default_enabled_providers(),
         provider_integrations: Vec::new(),
         default_launcher: None,
