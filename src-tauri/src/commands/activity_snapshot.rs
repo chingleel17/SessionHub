@@ -64,6 +64,9 @@ pub(crate) struct SnapshotWaiting {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SnapshotQuota {
     pub(crate) provider: String,
+    /// 實際查到用量的時間。`generated_at` 會隨心跳更新，限流時仍沿用舊用量，
+    /// 讀取端須以此欄位判斷用量新舊。
+    pub(crate) fetched_at: String,
     pub(crate) windows: Vec<SnapshotQuotaWindow>,
 }
 
@@ -140,6 +143,7 @@ pub(crate) fn to_snapshot_file(snapshot: &ActivitySnapshot) -> SnapshotFile {
                 } else {
                     Some(SnapshotQuota {
                         provider: q.provider.clone(),
+                        fetched_at: q.fetched_at.clone(),
                         windows,
                     })
                 }
@@ -415,14 +419,18 @@ mod tests {
             },
             vec![quota("claude", "ok", 0.72), quota("codex", "error", 0.5)],
             &["claude".to_string(), "codex".to_string()],
-            "2026-01-01T00:00:00Z".to_string(),
+            "2026-01-01T00:10:00Z".to_string(),
         );
         let file = to_snapshot_file(&snapshot);
         let json = serde_json::to_string(&file).expect("serialize");
         for forbidden in ["secret", "token", "sess-", "Bash", "pro\""] {
             assert!(!json.contains(forbidden), "不應包含 {forbidden}: {json}");
         }
-        assert!(json.contains("\"generatedAt\":\"2026-01-01T00:00:00Z\""));
+        assert!(json.contains("\"generatedAt\":\"2026-01-01T00:10:00Z\""));
+        assert!(
+            json.contains("\"fetchedAt\":\"2026-01-01T00:00:00Z\""),
+            "用量查詢時間不可被快照產生時間取代: {json}"
+        );
         assert!(json.contains("\"projectName\":\"demo\""));
         assert_eq!(file.quota.len(), 1, "非 ok 的 provider 不輸出");
         assert!((file.quota[0].windows[0].utilization - 0.72).abs() < 1e-9);
