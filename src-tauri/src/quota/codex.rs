@@ -816,7 +816,7 @@ mod tests {
 
     #[test]
     fn reset_credit_consume_transport_does_not_redirect_or_retry() {
-        use std::io::{Read, Write};
+        use std::io::{BufRead, BufReader, Read, Write};
         use std::net::TcpListener;
         use std::sync::{
             atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -848,14 +848,26 @@ mod tests {
                         stream
                             .set_read_timeout(Some(Duration::from_secs(2)))
                             .unwrap();
-                        let mut bytes = Vec::new();
-                        let mut chunk = [0u8; 1024];
-                        while !bytes.windows(4).any(|w| w == b"\r\n\r\n") {
-                            match stream.read(&mut chunk) {
-                                Ok(0) | Err(_) => break,
-                                Ok(n) => bytes.extend_from_slice(&chunk[..n]),
+                        // 標頭和本文可能分次抵達；未讀完就關閉連線可能讓 Windows 重設連線。
+                        let mut reader = BufReader::new(&mut stream);
+                        let mut length = None;
+                        for line in reader.by_ref().lines() {
+                            let line = line.expect("read request header");
+                            if line.is_empty() {
+                                break;
+                            }
+                            if let Some((name, value)) = line.split_once(':') {
+                                if name.eq_ignore_ascii_case("content-length") {
+                                    length =
+                                        Some(value.trim().parse::<u64>().expect("body length"));
+                                }
                             }
                         }
+                        let length = length.expect("POST must include Content-Length");
+                        let received =
+                            std::io::copy(&mut reader.take(length), &mut std::io::sink())
+                                .expect("read request body");
+                        assert_eq!(received, length, "{case}: incomplete request body");
                         if case == "disconnect" {
                             continue;
                         }
